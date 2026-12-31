@@ -8,7 +8,7 @@ Review each applicable surface before release:
 - source repository and GitHub source archives;
 - release archives and on-premise installation bundles;
 - Docker images and deployment archives;
-- workspace packages or standalone gateway packages;
+- workspace packages;
 - generated frontend bundles and API deployment bundles; and
 - the hosted inHotel service.
 

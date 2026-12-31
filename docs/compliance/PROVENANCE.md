@@ -9,6 +9,12 @@ The fork was created from upstream commit
 with GO_LIVE checklists” and dated 2026-07-24. Verify this commit against the
 upstream repository before the first public release.
 
+## Upstream version
+
+The fork contains upstream through commit
+`467b6d7e0f` (v3.3.2), merged on 2026-12-31 as a merge commit. Compare the fork
+with that commit to list what inHotel changed.
+
 ## Ownership and classification
 
 | Surface | Classification | Treatment |
