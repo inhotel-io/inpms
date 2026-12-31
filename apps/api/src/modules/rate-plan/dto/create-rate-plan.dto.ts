@@ -3,7 +3,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsUUID,
-  IsEnum,
+  IsIn,
   IsBoolean,
   IsInt,
   IsNumber,
@@ -19,9 +19,13 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { LosAdjustmentDto, OccupancyBandDto } from './rate-adjustment.dto';
 
 export class CreateRatePlanDto {
-  @ApiProperty()
+  @ApiPropertyOptional({
+    description:
+      'Property id. Required in the body, or pass ?propertyId= as a query alias when omitted from the body.',
+  })
+  @IsOptional()
   @IsUUID()
-  propertyId!: string;
+  propertyId?: string;
 
   @ApiProperty()
   @IsUUID()
@@ -45,7 +49,7 @@ export class CreateRatePlanDto {
   description?: string;
 
   @ApiProperty({ enum: ['bar', 'derived', 'negotiated', 'package', 'promotional'] })
-  @IsEnum(['bar', 'derived', 'negotiated', 'package', 'promotional'])
+  @IsIn(['bar', 'derived', 'negotiated', 'package', 'promotional'])
   type!: string;
 
   @ApiProperty({ example: '199.99' })
@@ -67,7 +71,7 @@ export class CreateRatePlanDto {
 
   @ApiPropertyOptional({ enum: ['percentage', 'fixed'] })
   @IsOptional()
-  @IsEnum(['percentage', 'fixed'])
+  @IsIn(['percentage', 'fixed'])
   @ValidateIf((o) => o.type === 'derived')
   derivedAdjustmentType?: string;
 
@@ -84,7 +88,7 @@ export class CreateRatePlanDto {
 
   @ApiPropertyOptional({ enum: ['room_only', 'breakfast', 'half_board', 'full_board', 'all_inclusive'] })
   @IsOptional()
-  @IsEnum(['room_only', 'breakfast', 'half_board', 'full_board', 'all_inclusive'])
+  @IsIn(['room_only', 'breakfast', 'half_board', 'full_board', 'all_inclusive'])
   mealPlan?: string;
 
   @ApiPropertyOptional({ example: '2024-01-01' })

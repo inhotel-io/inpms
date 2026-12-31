@@ -7,8 +7,9 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { eq, and, lte, gte, sql } from 'drizzle-orm';
-import { ratePlans, rateRestrictions, roomTypes, cancellationPolicies, groupProfiles, properties, rooms, reservations } from '@inhotel-io/database';
+import { ratePlans, rateRestrictions, roomTypes, cancellationPolicies, groupProfiles, properties, rooms, reservations, auditLogs } from '@inhotel-io/database';
 import { DRIZZLE } from '../../database/database.module';
+import { actorFields, type AuditActor } from '../../common/audit/audit-actor';
 import { WebhookService } from '../webhook/webhook.service';
 import { CreateRatePlanDto } from './dto/create-rate-plan.dto';
 import { UpdateRatePlanDto } from './dto/update-rate-plan.dto';
@@ -42,10 +43,41 @@ export class RatePlanService {
   ) {}
 
   /**
-   * Enforce rate-plan restrictions for a stay [checkIn, checkOut). Throws 400 if
-   * the plan is not sellable: stop-sell (closed), closed-to-arrival on the
-   * check-in date, closed-to-departure on the check-out date, or a min/max
-   * length-of-stay violation.
+   * Prices and selling restrictions are money-affecting: every mutation is written to
+   * audit_logs so "what changed and who changed it" is answerable (also the source for
+   * the rate-override history report).
+   */
+  private async writeAudit(
+    propertyId: string,
+    action: 'create' | 'update' | 'delete',
+    entityType: 'rate_plan' | 'rate_restriction',
+    entityId: string,
+    actor?: AuditActor,
+    previousValue?: unknown,
+    newValue?: unknown,
+  ): Promise<void> {
+    await this.db.insert(auditLogs).values({
+      propertyId,
+      action,
+      entityType,
+      entityId,
+      description: `${entityType}.${action === 'create' ? 'created' : action === 'update' ? 'updated' : 'deleted'}`,
+      ...(previousValue !== undefined ? { previousValue } : {}),
+      ...(newValue !== undefined ? { newValue } : {}),
+      ...actorFields(actor),
+    });
+  }
+
+  /**
+   * Enforce rate-plan sellability for a stay [checkIn, checkOut). Throws 400 if
+   * the plan is inactive, the stay is outside validFrom/validTo, or a restriction
+   * blocks it: stop-sell (closed), closed-to-arrival on the check-in date,
+   * closed-to-departure on the check-out date, or a min/max length-of-stay
+   * violation.
+   *
+   * validTo is the inclusive last consumed night. Checkout is exclusive, so a
+   * stay departing the day after validTo is still sellable; a stay that consumes
+   * any night after validTo is not.
    *
    * The BOOK path MUST call this. SEARCH only *surfaces* restrictions (it doesn't
    * hard-block CTA/CTD), so without this guard a direct create-reservation call —
@@ -56,7 +88,9 @@ export class RatePlanService {
     ratePlanId: string,
     checkIn: string,
     checkOut: string,
+    db?: any,
   ): Promise<void> {
+    const conn = db ?? this.db;
     const nights = Math.ceil(
       (new Date(checkOut).getTime() - new Date(checkIn).getTime()) / 86_400_000,
     );
@@ -64,8 +98,28 @@ export class RatePlanService {
       throw new BadRequestException('Check-out must be after check-in');
     }
 
+    // Plan lookup is scoped by both ids — never infer propertyId from the row.
+    const [plan] = await conn
+      .select()
+      .from(ratePlans)
+      .where(and(eq(ratePlans.id, ratePlanId), eq(ratePlans.propertyId, propertyId)));
+    if (!plan) {
+      throw new NotFoundException(`Rate plan ${ratePlanId} not found`);
+    }
+    if (plan.isActive === false) {
+      throw new BadRequestException('Rate plan is inactive');
+    }
+
+    const lastConsumedNight = this.addDaysIso(checkOut, -1);
+    if (
+      (plan.validFrom && checkIn < plan.validFrom) ||
+      (plan.validTo && lastConsumedNight > plan.validTo)
+    ) {
+      throw new BadRequestException('Rate plan is not valid for the complete stay');
+    }
+
     // Restrictions overlapping the stay (scoped by property — multi-tenancy).
-    const restrictions = await this.db
+    const restrictions = await conn
       .select()
       .from(rateRestrictions)
       .where(
@@ -108,15 +162,16 @@ export class RatePlanService {
 
   // --- Rate Plans ---
 
-  async create(dto: CreateRatePlanDto) {
+  async create(dto: CreateRatePlanDto & { propertyId: string }, actor?: AuditActor) {
     // FK ownership (security audit follow-on): roomTypeId is required on the
     // DTO. Without scoping to dto.propertyId, a caller at property A could
     // create a rate plan pointing at property B's room type. The existing
     // derived-parent check below already scopes parentRatePlanId.
+    const propertyId = dto.propertyId;
     const [rt] = await this.db
       .select({ id: roomTypes.id })
       .from(roomTypes)
-      .where(and(eq(roomTypes.id, dto.roomTypeId), eq(roomTypes.propertyId, dto.propertyId)));
+      .where(and(eq(roomTypes.id, dto.roomTypeId), eq(roomTypes.propertyId, propertyId)));
     if (!rt) {
       throw new BadRequestException(`room type ${dto.roomTypeId} not found in this property`);
     }
@@ -127,7 +182,7 @@ export class RatePlanService {
         .where(
           and(
             eq(cancellationPolicies.id, dto.cancellationPolicyId),
-            eq(cancellationPolicies.propertyId, dto.propertyId),
+            eq(cancellationPolicies.propertyId, propertyId),
           ),
         );
       if (!policy) {
@@ -143,7 +198,7 @@ export class RatePlanService {
         .where(
           and(
             eq(groupProfiles.id, dto.groupProfileId),
-            eq(groupProfiles.propertyId, dto.propertyId),
+            eq(groupProfiles.propertyId, propertyId),
           ),
         );
       if (!gp) {
@@ -165,7 +220,7 @@ export class RatePlanService {
         .where(
           and(
             eq(ratePlans.id, dto.parentRatePlanId),
-            eq(ratePlans.propertyId, dto.propertyId),
+            eq(ratePlans.propertyId, propertyId),
           ),
         );
       if (!parent) {
@@ -181,6 +236,15 @@ export class RatePlanService {
       .insert(ratePlans)
       .values(dto)
       .returning();
+    await this.writeAudit(
+      propertyId,
+      'create',
+      'rate_plan',
+      ratePlan.id,
+      actor,
+      undefined,
+      { name: ratePlan.name, code: ratePlan.code, baseAmount: ratePlan.baseAmount },
+    );
     return ratePlan;
   }
 
@@ -193,18 +257,20 @@ export class RatePlanService {
       );
   }
 
-  async findById(id: string, propertyId: string) {
-    const [ratePlan] = await this.db
+  async findById(id: string, propertyId: string, db?: any, lockForUpdate = false) {
+    const conn = db ?? this.db;
+    const query = conn
       .select()
       .from(ratePlans)
       .where(and(eq(ratePlans.id, id), eq(ratePlans.propertyId, propertyId)));
+    const [ratePlan] = lockForUpdate ? await query.for('update') : await query;
     if (!ratePlan) {
       throw new NotFoundException(`Rate plan ${id} not found`);
     }
     return ratePlan;
   }
 
-  async update(id: string, propertyId: string, dto: UpdateRatePlanDto) {
+  async update(id: string, propertyId: string, dto: UpdateRatePlanDto, actor?: AuditActor) {
     // FK ownership (security audit follow-on): UpdateRatePlanDto omits propertyId
     // and roomTypeId but NOT parentRatePlanId. Without scoping that FK to the
     // request's propertyId, a caller could re-parent a rate plan onto another
@@ -242,6 +308,15 @@ export class RatePlanService {
     if (!ratePlan) {
       throw new NotFoundException(`Rate plan ${id} not found`);
     }
+    await this.writeAudit(
+      propertyId,
+      'update',
+      'rate_plan',
+      ratePlan.id,
+      actor,
+      { baseAmount: ratePlan.baseAmount, name: ratePlan.name },
+      { ...dto },
+    );
     // Drive channel ARI delta when base price / plan fields change in the PMS UI.
     await this.webhookService?.emit(
       'rate_plan.updated',
@@ -266,14 +341,21 @@ export class RatePlanService {
     id: string,
     propertyId: string,
     context?: EffectiveRateQueryDto,
+    db?: any,
+    lockForUpdate = false,
   ): Promise<EffectiveRateResult> {
-    const ratePlan = await this.findById(id, propertyId);
+    const ratePlan = await this.findById(id, propertyId, db, lockForUpdate);
 
     let baseRate: number;
     if (ratePlan.type !== 'derived' || !ratePlan.parentRatePlanId) {
       baseRate = Number(ratePlan.baseAmount);
     } else {
-      const parent = await this.findById(ratePlan.parentRatePlanId, propertyId);
+      const parent = await this.findById(
+        ratePlan.parentRatePlanId,
+        propertyId,
+        db,
+        lockForUpdate,
+      );
       const parentAmount = Number(parent.baseAmount);
       const adjustmentValue = Number(ratePlan.derivedAdjustmentValue);
 
@@ -302,7 +384,7 @@ export class RatePlanService {
     let occupancyPct: number | undefined;
     let occupancyAdjustment: OccupancyBand | null = null;
     if (stayDate && ratePlan.occupancyBands?.length) {
-      occupancyPct = await this.getStayOccupancyPct(propertyId, stayDate);
+      occupancyPct = await this.getStayOccupancyPct(propertyId, stayDate, db);
       occupancyAdjustment = selectOccupancyBand(
         ratePlan.occupancyBands as OccupancyBand[],
         occupancyPct,
@@ -326,14 +408,15 @@ export class RatePlanService {
   /**
    * Projected occupancy % for a stay date (confirmed/in-house reservations).
    */
-  async getStayOccupancyPct(propertyId: string, stayDate: string): Promise<number> {
-    const [property] = await this.db
+  async getStayOccupancyPct(propertyId: string, stayDate: string, db?: any): Promise<number> {
+    const conn = db ?? this.db;
+    const [property] = await conn
       .select({ totalRooms: properties.totalRooms })
       .from(properties)
       .where(eq(properties.id, propertyId));
     const totalRooms = property?.totalRooms ?? 0;
 
-    const roomStatusCounts = await this.db
+    const roomStatusCounts = await conn
       .select({
         status: rooms.status,
         count: sql<number>`count(*)::int`,
@@ -350,7 +433,7 @@ export class RatePlanService {
     }
     const availableRooms = totalRooms - unavailableRooms;
 
-    const [soldResult] = await this.db
+    const [soldResult] = await conn
       .select({ count: sql<number>`count(distinct ${reservations.id})::int` })
       .from(reservations)
       .where(
@@ -372,12 +455,27 @@ export class RatePlanService {
     ratePlanId: string,
     propertyId: string,
     dto: CreateRateRestrictionDto,
+    actor?: AuditActor,
   ) {
     await this.findById(ratePlanId, propertyId); // Verify rate plan exists + tenant scope
     const [restriction] = await this.db
       .insert(rateRestrictions)
       .values({ ...dto, ratePlanId, propertyId })
       .returning();
+    await this.writeAudit(
+      propertyId,
+      'create',
+      'rate_restriction',
+      restriction.id,
+      actor,
+      undefined,
+      {
+        ratePlanId,
+        startDate: restriction.startDate,
+        endDate: restriction.endDate,
+        rateOverride: restriction.rateOverride,
+      },
+    );
     await this.webhookService?.emit(
       'rate_restriction.created',
       'rate_restriction',
@@ -409,7 +507,17 @@ export class RatePlanService {
     id: string,
     propertyId: string,
     dto: UpdateRateRestrictionDto,
+    actor?: AuditActor,
   ) {
+    const [before] = await this.db
+      .select()
+      .from(rateRestrictions)
+      .where(
+        and(
+          eq(rateRestrictions.id, id),
+          eq(rateRestrictions.propertyId, propertyId),
+        ),
+      );
     const [restriction] = await this.db
       .update(rateRestrictions)
       .set({ ...dto, updatedAt: new Date() })
@@ -423,6 +531,15 @@ export class RatePlanService {
     if (!restriction) {
       throw new NotFoundException(`Rate restriction ${id} not found`);
     }
+    await this.writeAudit(
+      propertyId,
+      'update',
+      'rate_restriction',
+      restriction.id,
+      actor,
+      before ? { rateOverride: before.rateOverride, startDate: before.startDate, endDate: before.endDate } : undefined,
+      { ...dto },
+    );
     await this.webhookService?.emit(
       'rate_restriction.updated',
       'rate_restriction',
@@ -437,7 +554,7 @@ export class RatePlanService {
     return restriction;
   }
 
-  async deleteRestriction(id: string, propertyId: string) {
+  async deleteRestriction(id: string, propertyId: string, actor?: AuditActor) {
     const [restriction] = await this.db
       .delete(rateRestrictions)
       .where(
@@ -450,6 +567,20 @@ export class RatePlanService {
     if (!restriction) {
       throw new NotFoundException(`Rate restriction ${id} not found`);
     }
+    await this.writeAudit(
+      propertyId,
+      'delete',
+      'rate_restriction',
+      id,
+      actor,
+      {
+        ratePlanId: restriction.ratePlanId,
+        startDate: restriction.startDate,
+        endDate: restriction.endDate,
+        rateOverride: restriction.rateOverride,
+      },
+      undefined,
+    );
     await this.webhookService?.emit(
       'rate_restriction.deleted',
       'rate_restriction',

@@ -1,23 +1,30 @@
 // Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { Injectable, BadRequestException, ForbiddenException, Inject } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { eq, and } from 'drizzle-orm';
 import Decimal from 'decimal.js';
 import { bookings, reservations } from '@inhotel-io/database';
 import type { DepositPolicy } from '@inhotel-io/database';
 import { DRIZZLE } from '../../database/database.module';
 import { ConnectSearchService } from '../connect/connect-search.service';
-import { ConnectBookingService, generateConfirmationToken } from '../connect/connect-booking.service';
+import { ConnectBookingService } from '../connect/connect-booking.service';
+import { generateConfirmationNumber } from '../../common/crypto/confirmation-number';
 import { ReservationService } from '../reservation/reservation.service';
-import { AvailabilityService } from '../reservation/availability.service';
+import {
+  assertFullStayAvailability,
+  AvailabilityService,
+} from '../reservation/availability.service';
 import { RatePlanService } from '../rate-plan/rate-plan.service';
 import { TaxService } from '../tax/tax.service';
 import { GuestService } from '../guest/guest.service';
 import { FolioService } from '../folio/folio.service';
 import { PaymentService } from '../payment/payment.service';
+import { resolvePaymentGatewayProvider } from '../payment/payment-gateway.factory';
 import { DepositService } from '../accounting/deposit.service';
 import { AncillaryService } from '../ancillary/ancillary.service';
 import { PolicyService } from '../policy/policy.service';
 import { BookingEngineConfigService } from './booking-engine-config.service';
+import { BookingReturnService } from './booking-return.service';
 import type { BeSearchDto } from './dto/be-search.dto';
 import type { BeQuoteDto } from './dto/be-quote.dto';
 import type { BeCreateBookingDto } from './dto/be-create-booking.dto';
@@ -44,7 +51,8 @@ export class BookingEngineService {
     private readonly folioService: FolioService,
     private readonly paymentService: PaymentService,
     private readonly depositService: DepositService,
-    private readonly configService: BookingEngineConfigService,
+    private readonly bookingEngineConfig: BookingEngineConfigService,
+    private readonly runtimeConfig: ConfigService,
     private readonly ancillaryService: AncillaryService,
     private readonly policyService: PolicyService,
   ) {}
@@ -52,7 +60,7 @@ export class BookingEngineService {
   // --- Search ---
 
   async search(propertyId: string, dto: BeSearchDto) {
-    const config = await this.configService.getPublicConfig(propertyId);
+    const config = await this.bookingEngineConfig.getPublicConfig(propertyId);
     if (!config.isEnabled) {
       throw new ForbiddenException('Direct booking is not enabled for this property');
     }
@@ -101,7 +109,7 @@ export class BookingEngineService {
   // --- Sellable extras ---
 
   async listSellableServices(propertyId: string) {
-    const config = await this.configService.getPublicConfig(propertyId);
+    const config = await this.bookingEngineConfig.getPublicConfig(propertyId);
     if (!config.isEnabled) {
       throw new ForbiddenException('Direct booking is not enabled for this property');
     }
@@ -131,8 +139,16 @@ export class BookingEngineService {
 
   // --- Quote ---
 
-  async quote(propertyId: string, dto: BeQuoteDto) {
-    const config = await this.configService.getPublicConfig(propertyId);
+  async quote(
+    propertyId: string,
+    dto: BeQuoteDto,
+    db?: any,
+    options?: { lockForUpdate?: boolean; excludeReservationId?: string },
+  ) {
+    this.assertUniqueServiceIds(dto.serviceIds);
+    const config = options?.lockForUpdate
+      ? await this.bookingEngineConfig.getPublicConfig(propertyId, db, true)
+      : await this.bookingEngineConfig.getPublicConfig(propertyId, db);
     this.assertSellable(config, dto.roomTypeId, dto.ratePlanId);
 
     // Price-tampering guard: `roomTypeId` and `ratePlanId` arrive as two
@@ -140,7 +156,9 @@ export class BookingEngineService {
     // individually sellable, so a caller could pair a pricey room type with a
     // cheap room's rate plan and be charged the cheap rate. Each rate plan is
     // bound to exactly one room type — enforce that they match.
-    const ratePlanRow = await this.ratePlanService.findById(dto.ratePlanId, propertyId);
+    const ratePlanRow = options?.lockForUpdate
+      ? await this.ratePlanService.findById(dto.ratePlanId, propertyId, db, true)
+      : await this.ratePlanService.findById(dto.ratePlanId, propertyId, db);
     if (ratePlanRow.roomTypeId !== dto.roomTypeId) {
       throw new BadRequestException('Rate plan does not apply to the selected room type');
     }
@@ -148,23 +166,50 @@ export class BookingEngineService {
     const nights = this.nightsBetween(dto.checkIn, dto.checkOut);
 
     // Re-confirm availability for the requested room type.
-    const availability = await this.availabilityService.searchAvailability(
-      propertyId,
+    const availability = options?.excludeReservationId
+      ? await this.availabilityService.searchAvailability(
+        propertyId,
+        dto.checkIn,
+        dto.checkOut,
+        dto.roomTypeId,
+        db,
+        { excludeReservationId: options.excludeReservationId },
+      )
+      : await this.availabilityService.searchAvailability(
+        propertyId,
+        dto.checkIn,
+        dto.checkOut,
+        dto.roomTypeId,
+        db,
+      );
+    assertFullStayAvailability(
+      availability,
+      dto.roomTypeId,
       dto.checkIn,
       dto.checkOut,
-      dto.roomTypeId,
     );
-    const avail = availability.find((a: any) => a.roomTypeId === dto.roomTypeId);
-    if (!avail || avail.available <= 0) {
-      throw new BadRequestException('No availability for the requested room type and dates');
-    }
 
     // Authoritative nightly rate via the rate-plan engine (handles derived rates).
-    const { effectiveRate, currency } = await this.ratePlanService.calculateDerivedRate(
-      dto.ratePlanId,
-      propertyId,
-      { nights, checkIn: dto.checkIn, checkOut: dto.checkOut, stayDate: dto.checkIn },
-    );
+    const rateContext = {
+      nights,
+      checkIn: dto.checkIn,
+      checkOut: dto.checkOut,
+      stayDate: dto.checkIn,
+    };
+    const { effectiveRate, currency } = options?.lockForUpdate
+      ? await this.ratePlanService.calculateDerivedRate(
+          dto.ratePlanId,
+          propertyId,
+          rateContext,
+          db,
+          true,
+        )
+      : await this.ratePlanService.calculateDerivedRate(
+          dto.ratePlanId,
+          propertyId,
+          rateContext,
+          db,
+        );
 
     // Per-night tax via the real tax engine (not a flat property rate).
     const nightlyRate = new Decimal(effectiveRate);
@@ -183,6 +228,7 @@ export class BookingEngineService {
         propertyId,
         serviceDate,
         { numberOfNights: nights, nightNumber: i + 1 },
+        db,
       );
       const nightTax = taxes.reduce((acc, t) => acc.plus(new Decimal(t.amount)), new Decimal(0));
       roomTotal = roomTotal.plus(nightlyRate);
@@ -196,10 +242,13 @@ export class BookingEngineService {
       code: string;
       name: string;
       postingRule: string;
+      chargeType: string;
+      currencyCode: string;
       unitPrice: string;
       quantity: number;
       lineTotal: string;
       taxTotal: string;
+      lineItems: Array<{ date: string; amount: string; tax: string }>;
     }> = [];
     let servicesTotal = new Decimal(0);
     let servicesTaxTotal = new Decimal(0);
@@ -210,7 +259,7 @@ export class BookingEngineService {
         if (seen.has(serviceId)) continue;
         seen.add(serviceId);
 
-        const service = await this.ancillaryService.findServiceById(serviceId, propertyId);
+        const service = await this.ancillaryService.findServiceById(serviceId, propertyId, db);
         if (!service.isActive) {
           throw new BadRequestException(`Service ${service.code} is not available`);
         }
@@ -228,10 +277,13 @@ export class BookingEngineService {
             code: service.code,
             name: service.name,
             postingRule,
+            chargeType: service.chargeType,
+            currencyCode: service.currencyCode,
             unitPrice: unitPrice.toFixed(2),
             quantity: 1,
             lineTotal: '0.00',
             taxTotal: '0.00',
+            lineItems: [],
           });
           continue;
         }
@@ -240,6 +292,11 @@ export class BookingEngineService {
         const quantity = postingRule === 'per_night' ? nights : 1;
         const lineTotal = unitPrice.times(quantity);
         let lineTax = new Decimal(0);
+        const serviceLineItems: Array<{
+          date: string;
+          amount: string;
+          tax: string;
+        }> = [];
 
         if (postingRule === 'per_night') {
           for (let i = 0; i < nights; i++) {
@@ -252,10 +309,18 @@ export class BookingEngineService {
               propertyId,
               serviceDate,
               { numberOfNights: nights, nightNumber: i + 1 },
+              db,
             );
-            lineTax = lineTax.plus(
-              taxes.reduce((acc, t) => acc.plus(new Decimal(t.amount)), new Decimal(0)),
+            const nightTax = taxes.reduce(
+              (acc, t) => acc.plus(new Decimal(t.amount)),
+              new Decimal(0),
             );
+            lineTax = lineTax.plus(nightTax);
+            serviceLineItems.push({
+              date: serviceDate,
+              amount: unitPrice.toFixed(2),
+              tax: nightTax.toFixed(2),
+            });
           }
         } else {
           const taxes = await this.taxService.calculateTaxes(
@@ -263,8 +328,15 @@ export class BookingEngineService {
             service.chargeType,
             propertyId,
             dto.checkIn,
+            undefined,
+            db,
           );
           lineTax = taxes.reduce((acc, t) => acc.plus(new Decimal(t.amount)), new Decimal(0));
+          serviceLineItems.push({
+            date: dto.checkIn,
+            amount: lineTotal.toFixed(2),
+            tax: lineTax.toFixed(2),
+          });
         }
 
         servicesTotal = servicesTotal.plus(lineTotal);
@@ -274,10 +346,13 @@ export class BookingEngineService {
           code: service.code,
           name: service.name,
           postingRule,
+          chargeType: service.chargeType,
+          currencyCode: service.currencyCode,
           unitPrice: unitPrice.toFixed(2),
-          quantity: 1,
+          quantity,
           lineTotal: lineTotal.toFixed(2),
           taxTotal: lineTax.toFixed(2),
+          lineItems: serviceLineItems,
         });
       }
     }
@@ -294,6 +369,7 @@ export class BookingEngineService {
     const cancellationPolicy = await this.policyService.getPolicySummary(
       propertyId,
       dto.ratePlanId,
+      db,
     );
 
     return {
@@ -324,9 +400,14 @@ export class BookingEngineService {
   // --- Book (the heart) ---
 
   async book(propertyId: string, dto: BeCreateBookingDto) {
-    const config = await this.configService.getPublicConfig(propertyId);
+    const config = await this.bookingEngineConfig.getPublicConfig(propertyId);
     if (!config.isEnabled) {
       throw new ForbiddenException('Direct booking is not enabled for this property');
+    }
+    if (config.bookingMode !== 'instant') {
+      throw new ForbiddenException(
+        'Instant booking is unavailable while booking requests require staff review',
+      );
     }
     this.assertSellable(config, dto.roomTypeId, dto.ratePlanId);
     // Enforce rate restrictions (stop-sell / CTA / CTD / min-max LOS). SEARCH only
@@ -348,6 +429,14 @@ export class BookingEngineService {
     if (depositDue.greaterThan(0) && !dto.paymentToken) {
       throw new BadRequestException('A payment is required to confirm this booking');
     }
+    const provider = resolvePaymentGatewayProvider(this.runtimeConfig);
+    // Validate before guest/reservation writes; browser URLs never authorize payment.
+    const bookingReturn = (provider === 'redsys' || provider === 'worldline') && depositDue.greaterThan(0)
+      ? new BookingReturnService(this.db, this.runtimeConfig).prepare(propertyId, dto.returnUrl)
+      : undefined;
+    if (bookingReturn) {
+      await this.paymentService.assertAuthorizationAvailable(propertyId, provider, quote.depositDue, quote.currencyCode);
+    }
 
     // 2. Guest — walk-in exception (no prior reservation; one is created next).
     //    We intentionally do NOT do an unscoped email lookup (cross-tenant PII leak).
@@ -361,7 +450,7 @@ export class BookingEngineService {
     // 3. Reservation via the canonical path (DNR + FK-ownership + TOCTOU
     //    availability + emits `reservation.created`). High-entropy confirmation
     //    number because the guest uses it as a bearer credential.
-    const confirmationNumber = `HAIP-${generateConfirmationToken()}`;
+    const confirmationNumber = generateConfirmationNumber();
     const reservation = await this.reservationService.create(
       {
         propertyId,
@@ -408,35 +497,64 @@ export class BookingEngineService {
     }
 
     // 5 + 6. Take the deposit (hold) and classify it as a deposit liability.
-    let depositInfo: { paymentId: string; amount: string; status: string } | null = null;
+    let depositInfo: {
+      paymentId: string;
+      amount: string;
+      status: string;
+      nextAction?: unknown;
+    } | null = null;
     if (depositDue.greaterThan(0) && dto.paymentToken) {
+      const policy = config.depositPolicy as DepositPolicy;
       const payment = await this.paymentService.authorizePayment({
         folioId: folio.id,
         propertyId,
         amount: depositDue.toFixed(2),
         currencyCode: quote.currencyCode,
-        gatewayProvider: 'stripe',
+        gatewayProvider: provider === 'mock' ? 'stripe' : provider,
         gatewayPaymentToken: dto.paymentToken,
         cardLastFour: dto.cardLastFour,
         cardBrand: dto.cardBrand,
-      } as any);
+        redirectUrlOk: bookingReturn?.url,
+        redirectUrlKo: bookingReturn?.url,
+      } as any, {
+        deposit: {
+          reservationId: reservation.id,
+          isRefundable: policy.refundable,
+          autoConfirm: config.isEnabled && await this.shouldAutoConfirm(propertyId),
+        },
+      }, bookingReturn ? { returnReferenceHash: bookingReturn.referenceHash, returnDestination: bookingReturn.destination } : undefined);
 
-      const policy = config.depositPolicy as DepositPolicy;
-      await this.depositService.recordDeposit({
-        propertyId,
-        reservationId: reservation.id,
+      // A redirect is still awaiting authorization; its saved intent is finalized
+      // by the verified provider notification. Synchronous gateways keep this path.
+      const authorized = payment.status === 'authorized' || payment.status === 'captured';
+      if (authorized) {
+        await this.depositService.recordDeposit({
+          propertyId,
+          reservationId: reservation.id,
+          paymentId: payment.id,
+          amount: depositDue.toFixed(2),
+          currencyCode: quote.currencyCode,
+          isRefundable: policy.refundable,
+        } as any);
+      }
+
+      depositInfo = {
         paymentId: payment.id,
         amount: depositDue.toFixed(2),
-        currencyCode: quote.currencyCode,
-        isRefundable: policy.refundable,
-      } as any);
-
-      depositInfo = { paymentId: payment.id, amount: depositDue.toFixed(2), status: 'held' };
+        status: authorized ? 'held' : payment.nextAction ? 'pending_redirect' : payment.status,
+        ...(payment.nextAction ? { nextAction: payment.nextAction } : {}),
+      };
     }
 
-    // 7. Auto-confirm only if configured (otherwise leave 'pending').
+    // 7. Auto-confirm only if configured and deposit is already held
+    // (skip while the guest is still on the Redsys redirect).
     let status = reservation.status;
-    if (config.isEnabled && depositInfo && (await this.shouldAutoConfirm(propertyId))) {
+    if (
+      config.isEnabled &&
+      depositInfo &&
+      depositInfo.status === 'held' &&
+      (await this.shouldAutoConfirm(propertyId))
+    ) {
       const confirmed = await this.reservationService.confirm(reservation.id, propertyId);
       status = confirmed.status;
     }
@@ -458,7 +576,21 @@ export class BookingEngineService {
     };
   }
 
+  createWorldlineTokenizationSession(propertyId: string) {
+    return this.paymentService.createWorldlineTokenizationSession(propertyId);
+  }
+
   // --- Retrieve / cancel (ownership already enforced by BookingEngineScopeGuard) ---
+
+  async paymentReturnStatus(propertyId: string, reference: string) {
+    return new BookingReturnService(this.db, this.runtimeConfig, (payment) =>
+      this.paymentService.syncWorldlineHostedCheckout(payment),
+    ).status(propertyId, reference);
+  }
+
+  async resolvePaymentReturn(propertyId: string, reference: string) {
+    return new BookingReturnService(this.db, this.runtimeConfig).resolve(propertyId, reference);
+  }
 
   async verify(confirmationNumber: string) {
     return this.bookingService.verify(confirmationNumber);
@@ -542,6 +674,12 @@ export class BookingEngineService {
 
   // --- Helpers ---
 
+  private assertUniqueServiceIds(serviceIds: string[] | undefined): void {
+    if (serviceIds && new Set(serviceIds).size !== serviceIds.length) {
+      throw new BadRequestException('Selected services must not contain duplicates');
+    }
+  }
+
   private assertSellable(config: { sellableRoomTypeIds: string[]; sellableRatePlanIds: string[] }, roomTypeId: string, ratePlanId: string) {
     if (!config.sellableRoomTypeIds.includes(roomTypeId)) {
       throw new BadRequestException('This room type is not available for direct booking');
@@ -552,7 +690,7 @@ export class BookingEngineService {
   }
 
   private async shouldAutoConfirm(propertyId: string): Promise<boolean> {
-    const cfg = await this.configService.getConfig(propertyId);
+    const cfg = await this.bookingEngineConfig.getConfig(propertyId);
     return cfg.autoConfirm === true;
   }
 

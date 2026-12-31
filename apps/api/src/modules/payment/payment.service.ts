@@ -2,38 +2,98 @@
 import {
   Injectable,
   Inject,
+  Optional,
+  forwardRef,
   NotFoundException,
   BadRequestException,
   ConflictException,
+  Logger,
 } from '@nestjs/common';
-import { eq, and, sql } from 'drizzle-orm';
+import { ConfigService } from '@nestjs/config';
+import { eq, and, isNull, sql } from 'drizzle-orm';
 import { Decimal } from 'decimal.js';
 import { payments } from '@inhotel-io/database';
 import { DRIZZLE } from '../../database/database.module';
 import { WebhookService } from '../webhook/webhook.service';
 import { FolioService } from '../folio/folio.service';
 import { PAYMENT_GATEWAY } from './interfaces/payment-gateway.interface';
-import type { PaymentGateway } from './interfaces/payment-gateway.interface';
+import type {
+  PaymentGateway,
+  PaymentGatewayCallOptions,
+  PaymentGatewayNextAction,
+} from './interfaces/payment-gateway.interface';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { AuthorizePaymentDto } from './dto/authorize-payment.dto';
 import { ListPaymentsDto } from './dto/list-payments.dto';
 import { sumRefundChildren, parentCountsTowardFolioBalance } from './payment-ledger';
+import { RedsysCredentialsService } from './redsys-credentials.service';
+import { WorldlineCredentialsService } from './worldline-credentials.service';
+import { redsysAmountString } from './gateways/redsys-crypto';
+import {
+  resolvePaymentGatewayProvider,
+} from './payment-gateway.factory';
+import type { WorldlineMerchantCredentials } from './gateways/worldline-gateway';
+import { WorldlineGateway } from './gateways/worldline-gateway';
+import { finalizeHostedAuthorization } from './hosted-authorization-finalizer';
+import { WorldlineChallengeQueue } from './worldline-challenge.queue';
 
 const CARD_METHODS = ['credit_card', 'debit_card', 'vcc'];
 
+export type RefundPaymentOptions = {
+  /** Stable logical refund identity used for crash-safe provider/ledger replay. */
+  idempotencyKey?: string;
+};
+
+export type AuthorizationFinalization = NonNullable<
+  typeof payments.$inferSelect.authorizationFinalization
+>;
+
 @Injectable()
 export class PaymentService {
+  private readonly logger = new Logger(PaymentService.name);
+
   constructor(
     @Inject(DRIZZLE) private readonly db: any,
     private readonly folioService: FolioService,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
     private readonly webhookService: WebhookService,
+    private readonly configService: ConfigService,
+    private readonly redsysCredentials: RedsysCredentialsService,
+    private readonly worldlineCredentials: WorldlineCredentialsService,
+    @Optional() @Inject(forwardRef(() => WorldlineChallengeQueue))
+    private readonly worldlineChallenges?: WorldlineChallengeQueue,
   ) {}
 
   async recordPayment(dto: CreatePaymentDto) {
-    if (CARD_METHODS.includes(dto.method)) {
+    // Manual settle path: cash, bank_transfer, pix, city_ledger, other, and
+    // offline POS credit/debit (card machine not connected to a gateway).
+    // VCC and any card tender that already has a gateway token must go through
+    // authorize — never mix tokenized gateway cards into record-only rows.
+    if (dto.method === 'vcc') {
       throw new BadRequestException(
-        `Card payments must use the authorize flow. Use POST /payments/authorize instead.`,
+        `VCC payments must use the authorize flow. Use POST /payments/authorize instead.`,
+      );
+    }
+    // A TOKEN is a chargeable instrument: presenting one here is an attempt to
+    // take money through the settle path, and must still go via authorize.
+    // A TRANSACTION ID is the opposite — evidence that a charge already
+    // happened somewhere else (a payment link the guest paid, a terminal, the
+    // provider's own dashboard). Recording that after the fact is the only way
+    // an out-of-band payment can ever be reconciled against a settlement
+    // report, and refusing it forced those payments to be logged with no
+    // reference to the provider at all.
+    if (CARD_METHODS.includes(dto.method) && dto.gatewayPaymentToken) {
+      throw new BadRequestException(
+        `Card payments with a gateway token must use the authorize flow. Use POST /payments/authorize instead.`,
+      );
+    }
+    if (
+      CARD_METHODS.includes(dto.method) &&
+      dto.gatewayProvider &&
+      !dto.gatewayTransactionId
+    ) {
+      throw new BadRequestException(
+        `A card payment naming a gateway must either carry gatewayTransactionId (a payment already taken there) or use POST /payments/authorize to take one.`,
       );
     }
 
@@ -42,12 +102,23 @@ export class PaymentService {
       throw new BadRequestException('Cannot record payment on a folio that is not open');
     }
 
+    // processedAt is WHEN THE MONEY MOVED, which is not always now. Historical imports
+    // and out-of-band gateway receipts record payments that already happened, and
+    // stamping those with the import time makes the ledger disagree with the
+    // settlement report it is supposed to reconcile against. Note the spread below
+    // would otherwise carry dto.processedAt through as a STRING and then be silently
+    // overwritten by the hardcoded new Date() — resolve it explicitly instead.
+    const processedAt = dto.processedAt ? new Date(dto.processedAt) : new Date();
+    if (processedAt.getTime() > Date.now()) {
+      throw new BadRequestException('processedAt cannot be in the future');
+    }
+
     const [payment] = await this.db
       .insert(payments)
       .values({
         ...dto,
         status: 'captured',
-        processedAt: new Date(),
+        processedAt,
       })
       .returning();
 
@@ -61,14 +132,23 @@ export class PaymentService {
       dto.propertyId,
     );
 
-    return payment;
+    return this.safePaymentResponse(payment);
   }
 
-  async authorizePayment(dto: AuthorizePaymentDto) {
+  async authorizePayment(
+    dto: AuthorizePaymentDto,
+    finalization?: AuthorizationFinalization,
+    bookingReturn?: { returnReferenceHash: string; returnDestination: string },
+  ) {
     const folio = await this.folioService.findById(dto.folioId, dto.propertyId);
     if (folio.status !== 'open') {
       throw new BadRequestException('Cannot authorize payment on a folio that is not open');
     }
+    if (finalization && folio.reservationId !== finalization.deposit.reservationId) {
+      throw new BadRequestException('Deposit reservation must match the payment folio');
+    }
+
+    const gatewayOptions = await this.buildAuthorizeGatewayOptions(dto);
 
     // Gateway expects a number; keep the canonical stored value as the string.
     // Decimal keeps precision through the conversion boundary.
@@ -76,6 +156,7 @@ export class PaymentService {
       dto.gatewayPaymentToken,
       new Decimal(dto.amount).toNumber(),
       dto.currencyCode,
+      gatewayOptions,
     );
 
     if (!result.success) {
@@ -90,7 +171,7 @@ export class PaymentService {
           status: 'failed',
           gatewayProvider: dto.gatewayProvider,
           gatewayPaymentToken: dto.gatewayPaymentToken,
-          gatewayTransactionId: result.transactionId,
+          gatewayTransactionId: result.transactionId || null,
           cardLastFour: dto.cardLastFour,
           cardBrand: dto.cardBrand,
           notes: result.errorMessage,
@@ -108,6 +189,10 @@ export class PaymentService {
       throw new BadRequestException(`Authorization failed: ${result.errorMessage}`);
     }
 
+    const requiresAction = result.providerStatus === 'requires_action' && Boolean(result.nextAction);
+    const awaitingProvider = result.providerStatus === 'pending';
+    const leavePending = requiresAction || awaitingProvider;
+    const capturedNow = !leavePending && result.alreadyCaptured === true;
     const preAuthExpiry = dto.preAuthExpiresAt
       ? new Date(dto.preAuthExpiresAt)
       : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // Default 7 days
@@ -120,9 +205,13 @@ export class PaymentService {
         method: 'credit_card',
         amount: dto.amount,
         currencyCode: dto.currencyCode,
-        status: 'authorized',
-        isPreAuthorization: true,
+        status: leavePending ? 'pending' : capturedNow ? 'captured' : 'authorized',
+        authorizationFinalization: leavePending ? finalization ?? null : null,
+        bookingReturnReferenceHash: bookingReturn?.returnReferenceHash ?? null,
+        bookingReturnDestination: bookingReturn?.returnDestination ?? null,
+        isPreAuthorization: !capturedNow,
         preAuthExpiresAt: preAuthExpiry,
+        ...(capturedNow ? { processedAt: new Date() } : {}),
         gatewayProvider: dto.gatewayProvider,
         gatewayPaymentToken: dto.gatewayPaymentToken,
         gatewayTransactionId: result.transactionId,
@@ -132,16 +221,137 @@ export class PaymentService {
       })
       .returning();
 
-    // Do NOT recalculate balance — pre-auth is a hold, not a capture
-    await this.webhookService.emit(
-      'payment.received',
-      'payment',
-      payment.id,
-      { folioId: dto.folioId, status: 'authorized', amount: payment.amount },
-      dto.propertyId,
-    );
+    if (capturedNow) {
+      await this.folioService.recalculateBalance(dto.folioId, dto.propertyId);
+    }
+    if (!leavePending) {
+      // A hold does not change the folio balance. A provider capture does.
+      await this.webhookService.emit(
+        'payment.received',
+        'payment',
+        payment.id,
+        { folioId: dto.folioId, status: capturedNow ? 'captured' : 'authorized', amount: payment.amount },
+        dto.propertyId,
+      );
+    } else if (dto.gatewayProvider?.toLowerCase() === 'worldline') {
+      try {
+        await this.worldlineChallenges?.schedule(payment.id, dto.propertyId);
+      } catch (err) {
+        this.logger.error(`Worldline challenge deadline was not scheduled: ${err instanceof Error ? err.message : 'unknown'}`);
+      }
+    }
 
-    return payment;
+    return {
+      ...this.safePaymentResponse(payment),
+      ...(requiresAction ? { nextAction: result.nextAction as PaymentGatewayNextAction } : {}),
+    };
+  }
+
+  /** Preflight also used by checkout before guest/reservation/folio writes. */
+  async assertAuthorizationAvailable(propertyId: string, provider: string, amount: string, currency: string) {
+    const normalized = provider.toLowerCase();
+    if (normalized === 'worldline') {
+      const credentials = await this.worldlineCredentials.resolveForProperty(propertyId);
+      if (!credentials) throw new BadRequestException('Worldline credentials are not configured');
+      return credentials;
+    }
+    if (normalized !== 'redsys') return;
+    const credentials = await this.redsysCredentials.resolveForProperty(propertyId);
+    if (!credentials) throw new BadRequestException('Redsys credentials are not configured');
+    try {
+      redsysAmountString(amount, currency);
+    } catch {
+      throw new BadRequestException('Amount or currency has unsupported Redsys minor units');
+    }
+    return credentials;
+  }
+
+  private async buildAuthorizeGatewayOptions(
+    dto: AuthorizePaymentDto,
+  ): Promise<PaymentGatewayCallOptions | undefined> {
+    const provider = dto.gatewayProvider?.toLowerCase();
+    if (provider === 'worldline') {
+      if (!dto.redirectUrlOk) {
+        throw new BadRequestException('Worldline authorize requires redirectUrlOk');
+      }
+      const creds = await this.assertAuthorizationAvailable(dto.propertyId, provider, dto.amount, dto.currencyCode);
+      return {
+        propertyId: dto.propertyId,
+        currencyCode: dto.currencyCode,
+        redirect: {
+          merchantUrl: '',
+          urlOk: dto.redirectUrlOk,
+          urlKo: dto.redirectUrlKo ?? dto.redirectUrlOk,
+          returnUrl: dto.redirectUrlOk,
+        },
+        worldlineCredentials: creds as WorldlineMerchantCredentials,
+      };
+    }
+    if (provider !== 'redsys') {
+      return undefined;
+    }
+
+    if (!dto.redirectUrlOk || !dto.redirectUrlKo) {
+      throw new BadRequestException(
+        'Redsys authorize requires redirectUrlOk and redirectUrlKo',
+      );
+    }
+
+    const creds = await this.assertAuthorizationAvailable(dto.propertyId, provider, dto.amount, dto.currencyCode);
+    const options: PaymentGatewayCallOptions = {
+      propertyId: dto.propertyId,
+      currencyCode: dto.currencyCode,
+      redirect: {
+        merchantUrl: this.redsysCredentials.merchantNotificationUrl(),
+        urlOk: dto.redirectUrlOk,
+        urlKo: dto.redirectUrlKo,
+      },
+    };
+    if (creds && 'merchantCode' in creds) {
+      options.merchantCredentials = {
+        merchantCode: creds.merchantCode,
+        terminal: creds.terminal,
+        secretKey: creds.secretKey,
+        environment: creds.environment,
+      };
+    }
+    return options;
+  }
+
+  private async buildLifecycleGatewayOptions(
+    payment: typeof payments.$inferSelect,
+  ): Promise<PaymentGatewayCallOptions | undefined> {
+    const provider = payment.gatewayProvider?.toLowerCase();
+    if (provider === 'worldline') {
+      const creds = await this.assertAuthorizationAvailable(
+        payment.propertyId,
+        'worldline',
+        payment.amount,
+        payment.currencyCode,
+      );
+      return {
+        propertyId: payment.propertyId,
+        currencyCode: payment.currencyCode,
+        worldlineCredentials: creds as WorldlineMerchantCredentials,
+      };
+    }
+    if (provider !== 'redsys') {
+      return undefined;
+    }
+    const creds = await this.assertAuthorizationAvailable(payment.propertyId, 'redsys', payment.amount, payment.currencyCode);
+    const options: PaymentGatewayCallOptions = {
+      propertyId: payment.propertyId,
+      currencyCode: payment.currencyCode,
+    };
+    if (creds && 'merchantCode' in creds) {
+      options.merchantCredentials = {
+        merchantCode: creds.merchantCode,
+        terminal: creds.terminal,
+        secretKey: creds.secretKey,
+        environment: creds.environment,
+      };
+    }
+    return options;
   }
 
   /**
@@ -158,6 +368,9 @@ export class PaymentService {
    * idempotency key provides a second line of defense if a retry slips past.
    */
   async capturePayment(id: string, propertyId: string) {
+    const target = await this.findPaymentRow(id, propertyId);
+    this.assertGenericAccessAllowed(target);
+    const lifecycleOptions = await this.buildLifecycleGatewayOptions(target);
     // Phase 1: atomically claim the payment (authorized → captured)
     const [claimed] = await this.db
       .update(payments)
@@ -190,11 +403,15 @@ export class PaymentService {
       );
     }
 
-    // Phase 2: call Stripe outside the DB tx with an idempotency key
+    // Phase 2: call gateway outside the DB tx with an idempotency key
     const result = await this.gateway.capture(
       claimed.gatewayTransactionId,
       new Decimal(claimed.amount).toNumber(),
-      { idempotencyKey: `cap_${id}` },
+      {
+        idempotencyKey: `cap_${id}`,
+        currencyCode: claimed.currencyCode,
+        ...lifecycleOptions,
+      },
     );
 
     if (!result.success) {
@@ -216,13 +433,16 @@ export class PaymentService {
       propertyId,
     );
 
-    return claimed;
+    return this.safePaymentResponse(claimed);
   }
 
   /**
    * Void an authorized payment. Same two-phase concurrency-safe pattern as capture.
    */
   async voidPayment(id: string, propertyId: string) {
+    const target = await this.findPaymentRow(id, propertyId);
+    this.assertGenericAccessAllowed(target);
+    const lifecycleOptions = await this.buildLifecycleGatewayOptions(target);
     // Phase 1: atomically claim the payment (authorized → voided)
     const [claimed] = await this.db
       .update(payments)
@@ -251,6 +471,9 @@ export class PaymentService {
 
     const result = await this.gateway.void(claimed.gatewayTransactionId, {
       idempotencyKey: `void_${id}`,
+      ...lifecycleOptions,
+      currencyCode: claimed.currencyCode,
+      authorizedAmount: new Decimal(claimed.amount).toNumber(),
     });
 
     if (!result.success) {
@@ -269,7 +492,7 @@ export class PaymentService {
       propertyId,
     );
 
-    return claimed;
+    return this.safePaymentResponse(claimed);
   }
 
   /**
@@ -278,7 +501,12 @@ export class PaymentService {
    * Parent row stays `captured` (or `settled`); net folio effect comes from a
    * negative child row. Row lock serializes concurrent partial refunds.
    */
-  async refundPayment(id: string, propertyId: string, amount?: string) {
+  async refundPayment(
+    id: string,
+    propertyId: string,
+    amount?: string,
+    options: RefundPaymentOptions = {},
+  ) {
     const prepared = await this.db.transaction(async (tx: any) => {
       const [original] = await tx
         .select()
@@ -289,6 +517,8 @@ export class PaymentService {
       if (!original) {
         throw new NotFoundException(`Payment ${id} not found`);
       }
+
+      this.assertGenericAccessAllowed(original);
 
       if (!['captured', 'settled', 'partially_refunded'].includes(original.status)) {
         throw new BadRequestException(
@@ -302,7 +532,40 @@ export class PaymentService {
       if (refundAmountInTx.lte(0)) {
         throw new BadRequestException('Refund amount must be positive');
       }
+      if (!original.gatewayTransactionId) {
+        throw new BadRequestException(
+          `Payment ${id} has no gateway transaction to refund`,
+        );
+      }
 
+      if (options.idempotencyKey) {
+        const replayRows = await tx
+          .select()
+          .from(payments)
+          .where(and(
+            eq(payments.propertyId, propertyId),
+            eq(payments.idempotencyKey, options.idempotencyKey),
+          ));
+        const replay = (replayRows ?? []).find((row: typeof payments.$inferSelect) =>
+          row.propertyId === propertyId
+          && row.idempotencyKey === options.idempotencyKey);
+        if (replay) {
+          if (
+            replay.originalPaymentId !== id
+            || !new Decimal(replay.amount).abs().eq(refundAmountInTx)
+          ) {
+            throw new ConflictException(
+              'Refund idempotency key was already used for different refund data',
+            );
+          }
+          return {
+            original,
+            totalAfterDec: new Decimal(original.amount),
+            refundAmountDec: refundAmountInTx,
+            replay,
+          };
+        }
+      }
       const existingRefunds = await tx
         .select()
         .from(payments)
@@ -326,16 +589,33 @@ export class PaymentService {
       }
 
       const totalAfterDec = alreadyRefundedDec.plus(refundAmountInTx);
-      return { original, totalAfterDec, refundAmountDec: refundAmountInTx };
+      return {
+        original,
+        totalAfterDec,
+        refundAmountDec: refundAmountInTx,
+        replay: undefined,
+      };
     });
 
-    const { original, totalAfterDec, refundAmountDec: refundDec } = prepared;
+    const {
+      original,
+      totalAfterDec,
+      refundAmountDec: refundDec,
+      replay,
+    } = prepared;
+    if (replay) return this.safePaymentResponse(replay);
 
-    const idempotencyKey = `ref_${id}_${totalAfterDec.toFixed(2)}`;
+    const idempotencyKey = options.idempotencyKey
+      ?? `ref_${id}_${totalAfterDec.toFixed(2)}`;
+    const lifecycleOptions = await this.buildLifecycleGatewayOptions(original);
     const result = await this.gateway.refund(
       original.gatewayTransactionId,
       refundDec.toNumber(),
-      { idempotencyKey },
+      {
+        idempotencyKey,
+        currencyCode: original.currencyCode,
+        ...lifecycleOptions,
+      },
     );
 
     if (!result.success) {
@@ -363,6 +643,32 @@ export class PaymentService {
           ),
         );
       const alreadyRefundedDec = sumRefundChildren(existingRefunds ?? []);
+
+      if (options.idempotencyKey) {
+        const replayRows = await tx
+          .select()
+          .from(payments)
+          .where(and(
+            eq(payments.propertyId, propertyId),
+            eq(payments.idempotencyKey, options.idempotencyKey),
+          ));
+        const replayAfterGateway = (replayRows ?? []).find(
+          (row: typeof payments.$inferSelect) =>
+          row.propertyId === propertyId
+          && row.idempotencyKey === options.idempotencyKey,
+        );
+        if (replayAfterGateway) {
+          if (
+            replayAfterGateway.originalPaymentId !== id
+            || !new Decimal(replayAfterGateway.amount).abs().eq(refundDec)
+          ) {
+            throw new ConflictException(
+              'Refund idempotency key was already used for different refund data',
+            );
+          }
+          return { row: replayAfterGateway, isNew: false };
+        }
+      }
 
       if (result.transactionId) {
         const existingByGateway = (existingRefunds ?? []).find(
@@ -397,6 +703,8 @@ export class PaymentService {
         .values({
           folioId: locked.folioId,
           propertyId,
+          bookingRequestId: locked.bookingRequestId,
+          idempotencyKey: options.idempotencyKey ?? null,
           method: locked.method,
           amount: ledgerRefundDec.negated().toFixed(2),
           currencyCode: locked.currencyCode,
@@ -413,7 +721,9 @@ export class PaymentService {
     });
 
     if (refund.isNew) {
-      await this.folioService.recalculateBalance(original.folioId, propertyId);
+      if (original.folioId) {
+        await this.folioService.recalculateBalance(original.folioId, propertyId);
+      }
 
       await this.webhookService.emit(
         'payment.refunded',
@@ -424,7 +734,7 @@ export class PaymentService {
       );
     }
 
-    return refund.row;
+    return this.safePaymentResponse(refund.row);
   }
 
   /**
@@ -432,25 +742,30 @@ export class PaymentService {
    * and (if an override is supplied) rejects an illegal op:
    *
    *  - `authorized` (uncaptured gateway hold)            → VOID
-   *  - `cash` within 24h void window                     → VOID (no gateway call)
-   *  - captured/settled/partially_refunded card payment  → REFUND only
-   *  - otherwise (cash past window, record-only tenders)  → ADJUST
+   *  - `cash` / `pix` within 24h void window             → VOID (no gateway call)
+   *  - captured/settled/partially_refunded gateway card  → REFUND only
+   *  - otherwise (cash/pix past window, offline POS,
+   *    bank_transfer, and other record-only tenders)     → ADJUST
    *    (negative payment child row on the folio, same ledger model as refunds)
    *
    * [ASSUMPTION KB 14.1] cash void window = 24h / same business day.
+   * PIX uses the same window — it is digital cash recorded at the desk.
    */
   async correctPayment(
     id: string,
     propertyId: string,
     opOverride?: 'void' | 'refund' | 'adjust',
   ) {
-    const payment = await this.findById(id, propertyId);
+    const payment = await this.findPaymentRow(id, propertyId);
+    this.assertGenericAccessAllowed(payment);
 
     const CASH_VOID_WINDOW_MS = 24 * 60 * 60 * 1000;
-    const isCard = CARD_METHODS.includes(payment.method);
+    const isGatewayCard =
+      CARD_METHODS.includes(payment.method) && !!payment.gatewayTransactionId;
     const ageMs = Date.now() - new Date(payment.createdAt).getTime();
     const cashWithinWindow =
-      payment.method === 'cash' && ageMs <= CASH_VOID_WINDOW_MS;
+      (payment.method === 'cash' || payment.method === 'pix') &&
+      ageMs <= CASH_VOID_WINDOW_MS;
 
     // Determine the single legal op from state.
     let legalOp: 'void' | 'refund' | 'adjust';
@@ -459,7 +774,7 @@ export class PaymentService {
     } else if (cashWithinWindow) {
       legalOp = 'void';
     } else if (
-      isCard &&
+      isGatewayCard &&
       ['captured', 'settled', 'partially_refunded'].includes(payment.status)
     ) {
       legalOp = 'refund';
@@ -470,7 +785,7 @@ export class PaymentService {
     if (opOverride && opOverride !== legalOp) {
       if (
         opOverride === 'void' &&
-        isCard &&
+        isGatewayCard &&
         ['captured', 'settled', 'partially_refunded'].includes(payment.status)
       ) {
         throw new BadRequestException(
@@ -485,10 +800,10 @@ export class PaymentService {
     const op = opOverride ?? legalOp;
 
     if (op === 'void') {
-      // Gateway-backed void uses the two-phase voidPayment. Cash has no gateway:
-      // transition the row to 'voided' directly (no gateway call).
+      // Gateway-backed void uses the two-phase voidPayment. Cash/PIX/offline
+      // POS have no gateway: transition the row to 'voided' directly.
       let result: any;
-      if (payment.status === 'authorized' && isCard) {
+      if (payment.status === 'authorized' && isGatewayCard) {
         result = await this.voidPayment(id, propertyId);
       } else {
         const [voided] = await this.db
@@ -517,7 +832,7 @@ export class PaymentService {
           { folioId: voided.folioId, status: 'voided' },
           propertyId,
         );
-        result = voided;
+        result = this.safePaymentResponse(voided);
       }
       await this.webhookService.emit(
         'payment.corrected',
@@ -613,10 +928,16 @@ export class PaymentService {
       { op: 'adjust', method: payment.method, adjustmentAmount: adjustment.adjustmentAmount },
       propertyId,
     );
-    return { op: 'adjust', adjustment: adjustment.row };
+    return { op: 'adjust', adjustment: this.safePaymentResponse(adjustment.row) };
   }
 
   async findById(id: string, propertyId: string) {
+    const payment = await this.findPaymentRow(id, propertyId);
+    this.assertGenericAccessAllowed(payment);
+    return this.safePaymentResponse(payment);
+  }
+
+  private async findPaymentRow(id: string, propertyId: string) {
     const [payment] = await this.db
       .select()
       .from(payments)
@@ -627,8 +948,202 @@ export class PaymentService {
     return payment;
   }
 
+  private assertGenericAccessAllowed(
+    payment: typeof payments.$inferSelect,
+  ): void {
+    if (payment.bookingRequestId) {
+      throw new ConflictException(
+        'Request-targeted payments must be accessed or changed through the Booking Request payment endpoint',
+      );
+    }
+  }
+
+
+  async syncWorldlineHostedCheckout(payment: {
+    id: string;
+    propertyId: string;
+    gatewayProvider: string | null;
+    gatewayTransactionId: string | null;
+    status: string;
+    folioId?: string | null;
+  }): Promise<string> {
+    if (payment.gatewayProvider !== 'worldline' || payment.status !== 'pending' || !payment.gatewayTransactionId) {
+      return payment.status;
+    }
+    const creds = await this.worldlineCredentials.resolveForProperty(payment.propertyId);
+    if (!creds) return 'unavailable';
+    const read = await new WorldlineGateway(this.configService).readAuthorization(payment.gatewayTransactionId, {
+      propertyId: payment.propertyId,
+      worldlineCredentials: creds,
+    });
+    if (read.outcome === 'pending' || read.outcome === 'unavailable') return read.outcome;
+    const captured = read.outcome === 'captured';
+    const notifications = await finalizeHostedAuthorization(this.db, {
+      paymentId: payment.id,
+      propertyId: payment.propertyId,
+      gatewayProvider: 'worldline',
+      success: captured || read.outcome === 'authorized',
+      captured,
+      cancelPendingReservation: true,
+      failureReason: read.errorMessage ?? 'Hosted checkout was not authorized',
+      gatewayTransactionId: read.paymentId,
+    });
+    if (captured && payment.folioId) {
+      await this.folioService.recalculateBalance(payment.folioId, payment.propertyId);
+    }
+    for (const payload of notifications) {
+      await this.webhookService.dispatchPersisted(payload, payload.logicalEventId!);
+    }
+    return read.outcome;
+  }
+
+  /**
+   * Finish a bank challenge that is still open after the deadline.
+   * A guest who already finished leaves no pending row, so this does nothing.
+   */
+  async expireWorldlineChallenge(paymentId: string, propertyId: string): Promise<void> {
+    const [payment] = await this.db.select().from(payments).where(and(
+      eq(payments.id, paymentId),
+      eq(payments.propertyId, propertyId),
+      eq(payments.gatewayProvider, 'worldline'),
+      eq(payments.status, 'pending'),
+    ));
+    if (!payment) return;
+    const status = await this.syncWorldlineHostedCheckout(payment);
+    if (status === 'unavailable') {
+      throw new Error('Payment status is unavailable');
+    }
+    if (status !== 'pending') return;
+    const creds = await this.worldlineCredentials.resolveForProperty(payment.propertyId);
+    if (!creds || !payment.gatewayTransactionId) {
+      throw new Error('Payment status is unavailable');
+    }
+    const gateway = new WorldlineGateway(this.configService);
+    const read = await gateway.readAuthorization(payment.gatewayTransactionId, {
+      propertyId: payment.propertyId,
+      worldlineCredentials: creds,
+    });
+    if (read.outcome === 'unavailable') {
+      throw new Error('Payment status is unavailable');
+    }
+    if (read.outcome !== 'pending') return;
+    // A provider payment id is a hold. Cancel it before HAIP drops the row,
+    // or a later authorization has nowhere to land and stays on the card.
+    if (read.paymentId) {
+      const voided = await gateway.void(read.paymentId, {
+        propertyId: payment.propertyId,
+        worldlineCredentials: creds,
+        authorizedAmount: Number(payment.amount),
+        currencyCode: payment.currencyCode,
+      });
+      if (!voided.success) {
+        throw new Error('Payment could not be cancelled at the provider');
+      }
+    }
+    const notifications = await finalizeHostedAuthorization(this.db, {
+      paymentId: payment.id,
+      propertyId: payment.propertyId,
+      gatewayProvider: 'worldline',
+      success: false,
+      cancelPendingReservation: true,
+      failureReason: 'Bank challenge was not completed',
+    });
+    for (const payload of notifications) {
+      await this.webhookService.dispatchPersisted(payload, payload.logicalEventId!);
+    }
+  }
+
+  async createWorldlineTokenizationSession(propertyId: string) {
+    if (resolvePaymentGatewayProvider(this.configService) !== 'worldline') {
+      throw new BadRequestException('Worldline is not the active payment gateway');
+    }
+    const creds = await this.worldlineCredentials.resolveForProperty(propertyId);
+    if (!creds) throw new BadRequestException('Worldline credentials are not configured');
+    const session = await new WorldlineGateway(this.configService).createTokenizationSession({
+      propertyId,
+      worldlineCredentials: creds,
+    });
+    if (!session.ok) throw new BadRequestException(session.errorMessage);
+    return session.session;
+  }
+
+  async syncWorldlineFolio(propertyId: string, folioId: string) {
+    const rows = await this.db.select().from(payments).where(and(
+      eq(payments.propertyId, propertyId),
+      eq(payments.folioId, folioId),
+      eq(payments.gatewayProvider, 'worldline'),
+      eq(payments.status, 'pending'),
+    ));
+    const synced = [];
+    for (const row of rows) {
+      synced.push({ id: row.id, status: await this.syncWorldlineHostedCheckout(row) });
+    }
+    return { payments: synced };
+  }
+
+  async getClientConfig(propertyId?: string) {
+    const provider = resolvePaymentGatewayProvider(this.configService);
+    let clientMode: 'mock' | 'stripe' | 'redsys' | 'worldline' | 'unsupported' = 'unsupported';
+    if (provider === 'mock' || provider === 'stripe' || provider === 'redsys' || provider === 'worldline') {
+      clientMode = provider;
+    }
+    let redsysConfigured = false;
+    if (provider === 'redsys' && propertyId) {
+      const creds = await this.redsysCredentials.resolveForProperty(propertyId);
+      redsysConfigured = Boolean(creds);
+    } else if (provider === 'redsys') {
+      redsysConfigured = Boolean(
+        this.configService.get<string>('REDSYS_MERCHANT_CODE')?.trim() &&
+          this.configService.get<string>('REDSYS_SECRET_KEY')?.trim(),
+      );
+    }
+    let worldlineConfigured = false;
+    if (provider === 'worldline' && propertyId) {
+      worldlineConfigured = Boolean(await this.worldlineCredentials.resolveForProperty(propertyId));
+    } else if (provider === 'worldline') {
+      worldlineConfigured = Boolean(
+        this.configService.get<string>('WORLDLINE_MERCHANT_ID')?.trim()
+        && this.configService.get<string>('WORLDLINE_API_KEY_ID')?.trim()
+        && this.configService.get<string>('WORLDLINE_SECRET_API_KEY')?.trim(),
+      );
+    }
+    return {
+      provider,
+      clientMode,
+      redsysConfigured,
+      worldlineConfigured,
+    };
+  }
+
+  private safePaymentResponse(payment: typeof payments.$inferSelect) {
+    return {
+      id: payment.id,
+      propertyId: payment.propertyId,
+      folioId: payment.folioId,
+      houseAccountId: payment.houseAccountId,
+      bookingRequestId: payment.bookingRequestId,
+      method: payment.method,
+      status: payment.status,
+      amount: payment.amount,
+      currencyCode: payment.currencyCode,
+      gatewayProvider: payment.gatewayProvider,
+      cardLastFour: payment.cardLastFour,
+      cardBrand: payment.cardBrand,
+      isPreAuthorization: payment.isPreAuthorization,
+      preAuthExpiresAt: payment.preAuthExpiresAt,
+      originalPaymentId: payment.originalPaymentId,
+      notes: payment.notes,
+      processedAt: payment.processedAt,
+      createdAt: payment.createdAt,
+      updatedAt: payment.updatedAt,
+    };
+  }
+
   async list(dto: ListPaymentsDto) {
-    const conditions: any[] = [eq(payments.propertyId, dto.propertyId)];
+    const conditions: any[] = [
+      eq(payments.propertyId, dto.propertyId),
+      isNull(payments.bookingRequestId),
+    ];
 
     if (dto.folioId) conditions.push(eq(payments.folioId, dto.folioId));
     if (dto.status) conditions.push(eq(payments.status, dto.status as any));
@@ -654,7 +1169,8 @@ export class PaymentService {
     ]);
 
     return {
-      data,
+      data: data.map((payment: typeof payments.$inferSelect) =>
+        this.safePaymentResponse(payment)),
       total: Number(countResult[0]?.count ?? 0),
       page,
       limit,

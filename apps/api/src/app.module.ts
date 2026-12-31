@@ -36,11 +36,13 @@ import { GroupsModule } from './modules/groups/groups.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { BookingEngineModule } from './modules/booking-engine/booking-engine.module';
 import { ImportModule } from './modules/import/import.module';
+import { MigrationModule } from './modules/migration/migration.module';
 import { AccountingExportModule } from './modules/accounting-export/accounting-export.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { PosModule } from './modules/pos/pos.module';
 import { DoorLockModule } from './modules/door-lock/door-lock.module';
+import { GuestCheckInModule } from './modules/guest-check-in/guest-check-in.module';
 import { LlmModule } from './modules/llm/llm.module';
 import { SearchModule } from './modules/search/search.module';
 import { StaffNotificationsModule } from './modules/staff-notifications/staff-notifications.module';
@@ -52,23 +54,31 @@ import { LoyaltyModule } from './modules/loyalty/loyalty.module';
 import { IntegrationsModule } from './modules/integrations/integrations.module';
 import { IcalModule } from './modules/ical/ical.module';
 import { FiscalModule } from './modules/fiscal/fiscal.module';
+import { ProfessionModule } from './modules/profession/profession.module';
+import { bookingRequestsModules } from './booking-requests.bootstrap';
 
 const imports: any[] = [
   ConfigModule.forRoot({
     isGlobal: true,
     envFilePath: ['.env.local', '.env'],
   }),
-  EventEmitterModule.forRoot(),
+  // `wildcard: true` is required for ConnectEventsService/EventsService's
+  // `@OnEvent('**')` catch-all listeners (webhook fan-out + the live dashboard
+  // event feed) to receive every emitted event — eventemitter2 defaults to
+  // `wildcard: false`, under which '**' listeners never match anything.
+  EventEmitterModule.forRoot({ wildcard: true, delimiter: '.' }),
   DatabaseModule,
   HealthModule,
   PropertyModule,
   RoomModule,
   GuestModule,
+  ProfessionModule,
   MediaModule,
   ReservationModule,
   FolioModule,
   RatePlanModule,
   PaymentModule,
+  ...bookingRequestsModules(),
   HousekeepingModule,
   LostAndFoundModule,
   ServiceRequestsModule,
@@ -90,12 +100,14 @@ const imports: any[] = [
   AdminModule,
   BookingEngineModule,
   ImportModule,
+  MigrationModule,
   AccountingExportModule,
   NotificationsModule,
   ReviewsModule,
   PosModule,
   FolioInboundModule,
   DoorLockModule,
+  GuestCheckInModule,
   LlmModule,
   SearchModule,
   StaffNotificationsModule,

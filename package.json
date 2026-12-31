@@ -23,15 +23,28 @@
     "seed": "pnpm --filter @inhotel-io/database run seed",
     "db:generate": "pnpm --filter @inhotel-io/database run db:generate",
     "db:migrate": "pnpm --filter @inhotel-io/database run db:migrate",
+    "db:migrate:booking-requests": "pnpm --filter @inhotel-io/booking-requests run db:migrate",
     "db:studio": "pnpm --filter @inhotel-io/database run db:studio",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down",
+    "harden:local": "node ops/harden/cli/harden.mjs local",
+    "harden:live": "node ops/harden/cli/harden.mjs live",
+    "harden": "node ops/harden/cli/harden.mjs all",
     "clean": "pnpm -r run clean && rm -rf node_modules",
-    "integrations:demo": "bash integrations/demos/run.sh"
+    "integrations:demo": "bash integrations/demos/run.sh",
+    "integration:link": "pnpm --filter @inhotel-io/database link-integration",
+    "repo-control:analyze": "pnpm --dir tools/repo-control analyze",
+    "repo-control:serve": "pnpm --dir tools/repo-control serve",
+    "repo-control:test": "pnpm --dir tools/repo-control test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^9.0.0",
     "typescript-eslint": "^8.58.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "@types/node": "^22.0.0"
+    }
   }
 }

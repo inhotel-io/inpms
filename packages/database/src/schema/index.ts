@@ -44,6 +44,9 @@ export {
 // Guests
 export { vipLevelEnum, guests } from './guest.js';
 
+// Professions
+export { professions } from './profession.js';
+
 // Reservations & Bookings
 export {
   reservationStatusEnum,
@@ -53,6 +56,11 @@ export {
   reservations,
   reservationGuests,
   reservationNotes,
+} from './reservation.js';
+export type {
+  AcceptedPricingSnapshot,
+  CardGuaranteeInfo,
+  CardGuaranteeStatus,
 } from './reservation.js';
 
 // Cancellation policies (rate-plan money outcomes)
@@ -146,6 +154,11 @@ export {
   webhookDeliveryStatusEnum,
   webhookDeliveries,
   connectCredentials,
+  connectPaymentSessions,
+} from './connect.js';
+export type {
+  ConnectPaymentMode,
+  ConnectPaymentSessionStatus,
 } from './connect.js';
 
 // Integration catalog (global) + per-property enablement
@@ -239,6 +252,17 @@ export {
   bookingEngineConfig,
 } from './booking-engine.js';
 export type { DepositPolicy } from './booking-engine.js';
+export type {
+  BookingFormQuestion,
+  BookingFormQuestionDefinition,
+  BookingFormQuestionType,
+  BookingMode,
+  PaymentMethodCollection,
+} from './booking-engine.js';
+export type {
+  AcceptedPricingService,
+  AcceptedPricingServiceNight,
+} from './reservation.js';
 
 // Stay extras / packages (upsells & ancillaries)
 export {
@@ -261,3 +285,13 @@ export {
   icalFeeds,
   icalBlocks,
 } from './ical.js';
+
+// Automated PMS migration — encrypted source credentials + durable batch import
+export {
+  migrationSourceCredentials,
+  migrationJobStatusEnum,
+  migrationRowStatusEnum,
+  migrationLegacyIdMap,
+  migrationJobs,
+  migrationRowResults,
+} from './migration.js';

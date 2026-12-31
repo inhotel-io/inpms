@@ -1,11 +1,12 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
-import { json, raw } from 'express';
-import { AppModule } from './app.module';
+import { json, raw, urlencoded } from 'express';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { securityHeaders } from './common/http/security-headers';
 import { assertSecureConfig } from './common/config/assert-secure-config';
+import { preloadBookingRequestsModules } from './booking-requests.bootstrap';
+import { installGracefulShutdown } from './common/process/graceful-shutdown';
 
 function corsOrigins(): boolean | string[] {
   const raw = process.env['CORS_ORIGINS'];
@@ -20,8 +21,17 @@ function corsOrigins(): boolean | string[] {
 
 async function bootstrap() {
   assertSecureConfig();
+  await preloadBookingRequestsModules();
+
+  // AppModule calls bookingRequestsModules() while its imports array is
+  // evaluated — that requires preload above to have run first when the flag
+  // is on. Dynamic import keeps AppModule from loading before preload.
+  const { AppModule } = await import('./app.module.js');
 
   const app = await NestFactory.create(AppModule);
+
+  // Close on SIGTERM/SIGINT and exit 0 instead of waiting for SIGKILL.
+  installGracefulShutdown(app);
 
   // Security response headers (helmet-equivalent defaults).
   app.use(securityHeaders());
@@ -31,6 +41,12 @@ async function bootstrap() {
   // parser so req.body is a Buffer for that route; every other route still
   // receives parsed JSON.
   app.use('/api/v1/webhooks/stripe', raw({ type: 'application/json' }));
+  app.use('/api/v1/webhooks/worldline', raw({ type: 'application/json' }));
+  // Redsys MerchantURL posts application/x-www-form-urlencoded.
+  app.use(
+    '/api/v1/webhooks/redsys',
+    urlencoded({ extended: false, limit: '256kb' }),
+  );
   app.use(json());
 
   // Global prefix for all routes

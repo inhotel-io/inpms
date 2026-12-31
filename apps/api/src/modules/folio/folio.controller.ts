@@ -9,7 +9,7 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
+import { RequirePermissions } from '../auth/permissions.decorator';
 import { FolioService } from './folio.service';
 import { FolioRoutingService } from './folio-routing.service';
 import { CreateFolioDto } from './dto/create-folio.dto';
@@ -19,6 +19,7 @@ import { TransferChargeDto } from './dto/transfer-charge.dto';
 import { TransferCityLedgerDto } from './dto/transfer-city-ledger.dto';
 import { CreateChargeDto } from './dto/create-charge.dto';
 import { ListChargesDto } from './dto/list-charges.dto';
+import { ListPropertyChargesDto } from './dto/list-property-charges.dto';
 import { CreateRoutingRuleDto } from './dto/create-routing-rule.dto';
 import { MoveTransactionsDto } from './dto/move-transactions.dto';
 import {
@@ -42,11 +43,32 @@ export class FolioController {
   // captured by the ':id' parameter.
 
   @Post('routing-rules')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Create a split-folio routing rule (KB 14.2)' })
   @ApiResponse({ status: 201, description: 'Routing rule created' })
   createRoutingRule(@Body() dto: CreateRoutingRuleDto) {
     return this.folioRoutingService.createRoutingRule(dto.propertyId, dto);
+  }
+
+  /**
+   * Property-wide charge ledger. Declared before `:id` so `charges` is not captured
+   * as a folio id. Answers "what charges / reversals hit this property", which the
+   * per-folio `/folios/:id/charges` cannot without knowing the folio first.
+   */
+  @Get('charges')
+  @RequirePermissions('folios.read')
+  @ApiOperation({ summary: 'List charges across the whole property (optionally reversals only)' })
+  @ApiQuery({ name: 'propertyId', required: true })
+  @ApiQuery({ name: 'type', required: false })
+  @ApiQuery({ name: 'reversalsOnly', required: false, description: 'true = reversals / corrections only' })
+  @ApiQuery({ name: 'from', required: false, description: 'YYYY-MM-DD (inclusive)' })
+  @ApiQuery({ name: 'to', required: false, description: 'YYYY-MM-DD (inclusive)' })
+  @ApiQuery({ name: 'folioId', required: false })
+  @ApiQuery({ name: 'limit', required: false, description: 'default 50, max 100' })
+  @ApiQuery({ name: 'page', required: false })
+  @ApiResponse({ status: 200, description: 'Paginated property charge ledger with per-currency totals' })
+  listPropertyCharges(@Query() dto: ListPropertyChargesDto) {
+    return this.folioService.listPropertyCharges(dto);
   }
 
   @Get('routing-rules')
@@ -62,7 +84,7 @@ export class FolioController {
   }
 
   @Post()
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Create a folio' })
   @ApiResponse({ status: 201, description: 'Folio created' })
   createFolio(@Body() dto: CreateFolioDto) {
@@ -70,6 +92,12 @@ export class FolioController {
   }
 
   @Get()
+  // Local permission, not a Keycloak realm-role list: a property-scoped
+  // custom role (e.g. Winter Manager) has no realm role at all, so @Roles()
+  // could never grant it "view folios" no matter what it was granted
+  // locally. Every ROLE_DEFAULT_PERMISSIONS entry with folios.read,
+  // including readonly, is meant to reach this route now.
+  @RequirePermissions('folios.read')
   @ApiOperation({ summary: 'List folios with filters' })
   @ApiResponse({ status: 200, description: 'Paginated list of folios' })
   listFolios(@Query() dto: ListFoliosDto) {
@@ -89,7 +117,7 @@ export class FolioController {
   }
 
   @Patch(':id')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Update folio' })
   @ApiResponse({ status: 200, description: 'Folio updated' })
   @ApiResponse({ status: 404, description: 'Folio not found' })
@@ -103,7 +131,7 @@ export class FolioController {
   }
 
   @Patch(':id/settle')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Settle folio (balance must be zero)' })
   @ApiResponse({ status: 200, description: 'Folio settled' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -115,7 +143,7 @@ export class FolioController {
   }
 
   @Patch(':id/close')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Close folio (must be settled first)' })
   @ApiResponse({ status: 200, description: 'Folio closed' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -127,7 +155,7 @@ export class FolioController {
   }
 
   @Post(':id/charges')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Post charge to folio' })
   @ApiResponse({ status: 201, description: 'Charge posted' })
   postCharge(
@@ -148,7 +176,7 @@ export class FolioController {
   }
 
   @Post(':id/charges/:chargeId/reverse')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Reverse a charge' })
   @ApiResponse({ status: 200, description: 'Charge reversed' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -161,7 +189,7 @@ export class FolioController {
   }
 
   @Post(':id/charges/lock')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Lock charges up to audit date' })
   @ApiResponse({ status: 200, description: 'Charges locked' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -174,7 +202,7 @@ export class FolioController {
   }
 
   @Post(':id/transfer-charge')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Transfer charge to another folio' })
   @ApiResponse({ status: 200, description: 'Charge transferred' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -187,7 +215,7 @@ export class FolioController {
   }
 
   @Post(':id/move-transactions')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Move transactions to another folio (KB 14.2)' })
   @ApiResponse({ status: 200, description: 'Transactions moved' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -205,7 +233,7 @@ export class FolioController {
   // --- Fiscal documents (regional tax integrations, invoice.* events) ---
 
   @Post(':id/fiscal-documents')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({
     summary:
       'Request a fiscal document (invoice/tax note) for a folio — emits invoice.requested for external issuing integrations',
@@ -230,7 +258,7 @@ export class FolioController {
   }
 
   @Post(':id/fiscal-documents/:documentId/issue')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({
     summary:
       'Record the issued document reference (called by the issuing integration) — emits invoice.issued',
@@ -245,7 +273,7 @@ export class FolioController {
   }
 
   @Post(':id/fiscal-documents/:documentId/void')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Void a fiscal document (or cancel a pending request) — emits invoice.voided' })
   @ApiResponse({ status: 200, description: 'Fiscal document voided' })
   voidFiscalDocument(
@@ -257,7 +285,7 @@ export class FolioController {
   }
 
   @Post(':id/transfer-to-city-ledger')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations', 'night_auditor', 'accounting')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Transfer outstanding balance to city ledger' })
   @ApiResponse({ status: 200, description: 'Balance transferred to city ledger' })
   @ApiQuery({ name: 'propertyId', type: String })

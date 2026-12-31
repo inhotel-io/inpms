@@ -7,12 +7,13 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { sql } from 'drizzle-orm';
 import * as schema from './schema/index.js';
 import { INTEGRATION_REGISTRY_SEED } from './schema/integration-registry-seed.js';
+import { postgresOptionsFromEnv } from './postgres-options.js';
 
 const DATABASE_URL =
   process.env['DATABASE_URL'] ?? 'postgresql://haip:haip@localhost:5432/haip';
 
-async function main() {
-  const client = postgres(DATABASE_URL);
+export async function pushSchema(databaseUrl: string = DATABASE_URL) {
+  const client = postgres(databaseUrl, postgresOptionsFromEnv());
   const db = drizzle(client, { schema });
 
   // Create enums
@@ -25,7 +26,9 @@ async function main() {
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'folio_type') THEN CREATE TYPE folio_type AS ENUM ('guest','master','city_ledger'); END IF; END $$`,
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'folio_status') THEN CREATE TYPE folio_status AS ENUM ('open','settled','closed'); END IF; END $$`,
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'charge_type') THEN CREATE TYPE charge_type AS ENUM ('room','tax','food_beverage','minibar','phone','laundry','parking','spa','incidental','fee','adjustment','package'); END IF; END $$`,
-    `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'payment_method') THEN CREATE TYPE payment_method AS ENUM ('credit_card','debit_card','cash','bank_transfer','city_ledger','vcc','other'); END IF; END $$`,
+    `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'payment_method') THEN CREATE TYPE payment_method AS ENUM ('credit_card','debit_card','cash','bank_transfer','pix','city_ledger','vcc','other'); END IF; END $$`,
+    // Idempotent add: append pix for DBs that already had payment_method without it
+    `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'payment_method' AND e.enumlabel = 'pix') THEN ALTER TYPE payment_method ADD VALUE 'pix'; END IF; END $$`,
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'payment_status') THEN CREATE TYPE payment_status AS ENUM ('pending','authorized','captured','settled','refunded','partially_refunded','failed','voided'); END IF; END $$`,
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'housekeeping_task_status') THEN CREATE TYPE housekeeping_task_status AS ENUM ('pending','assigned','in_progress','completed','inspected','skipped'); END IF; END $$`,
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'housekeeping_task_type') THEN CREATE TYPE housekeeping_task_type AS ENUM ('checkout','stayover','deep_clean','inspection','turndown','maintenance'); END IF; END $$`,
@@ -78,6 +81,9 @@ async function main() {
     // Stay extras / packages
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'service_posting_rule') THEN CREATE TYPE service_posting_rule AS ENUM ('once','per_night','on_consumption','included_in_rate'); END IF; END $$`,
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'reservation_service_status') THEN CREATE TYPE reservation_service_status AS ENUM ('quoted','confirmed','posted','cancelled'); END IF; END $$`,
+    // PMS migration engine
+    `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'migration_job_status') THEN CREATE TYPE migration_job_status AS ENUM ('pending','running','completed','failed','paused'); END IF; END $$`,
+    `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'migration_row_status') THEN CREATE TYPE migration_row_status AS ENUM ('pending','succeeded','failed','skipped'); END IF; END $$`,
     // Cancellation policies
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'cancellation_penalty_type') THEN CREATE TYPE cancellation_penalty_type AS ENUM ('none','first_night','percentage','full'); END IF; END $$`,
     `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'cancellation_deposit_handling') THEN CREATE TYPE cancellation_deposit_handling AS ENUM ('refund_if_refundable','always_forfeit','always_refund'); END IF; END $$`,
@@ -206,6 +212,20 @@ async function main() {
     `ALTER TABLE guests ADD COLUMN IF NOT EXISTS profession varchar(100)`,
     `ALTER TABLE guests ADD COLUMN IF NOT EXISTS tax_id varchar(50)`,
     `ALTER TABLE guests ADD COLUMN IF NOT EXISTS registration_data jsonb`,
+    // professions
+    `CREATE TABLE IF NOT EXISTS professions (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      name varchar(200) NOT NULL,
+      code varchar(50),
+      country_code varchar(2),
+      is_system boolean NOT NULL DEFAULT false,
+      metadata jsonb,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`,
+    `CREATE INDEX IF NOT EXISTS professions_name_idx ON professions (name)`,
+    `CREATE INDEX IF NOT EXISTS professions_code_idx ON professions (code)`,
+    `CREATE INDEX IF NOT EXISTS professions_country_idx ON professions (country_code)`,
     // rate_plans
     `CREATE TABLE IF NOT EXISTS rate_plans (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -632,6 +652,12 @@ async function main() {
       review_text text NOT NULL,
       stay_date varchar(10),
       reservation_id uuid REFERENCES reservations(id),
+      external_id varchar(255),
+      external_url text,
+      provider_place_id varchar(255),
+      provider_location_id varchar(255),
+      provider_channel_id varchar(255),
+      last_synced_at timestamptz,
       response_status review_response_status NOT NULL DEFAULT 'pending',
       response_text text,
       responded_at timestamptz,
@@ -714,6 +740,53 @@ async function main() {
       created_at timestamptz NOT NULL DEFAULT now(),
       delivered_at timestamptz
     )`,
+    // PMS migration engine — durable batch import + legacy id map
+    `CREATE TABLE IF NOT EXISTS migration_legacy_id_map (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      property_id uuid NOT NULL REFERENCES properties(id),
+      project_id varchar(120) NOT NULL,
+      entity varchar(80) NOT NULL,
+      legacy_id varchar(120) NOT NULL,
+      haip_id uuid NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS migration_legacy_id_map_project_entity_legacy_unique
+      ON migration_legacy_id_map (property_id, project_id, entity, legacy_id)`,
+    `CREATE TABLE IF NOT EXISTS migration_jobs (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      property_id uuid NOT NULL REFERENCES properties(id),
+      project_id varchar(120) NOT NULL,
+      entity varchar(80) NOT NULL,
+      status migration_job_status NOT NULL DEFAULT 'pending',
+      dry_run boolean NOT NULL DEFAULT false,
+      payload jsonb NOT NULL,
+      checkpoint_cursor integer NOT NULL DEFAULT 0,
+      total_rows integer NOT NULL DEFAULT 0,
+      processed_rows integer NOT NULL DEFAULT 0,
+      succeeded_rows integer NOT NULL DEFAULT 0,
+      failed_rows integer NOT NULL DEFAULT 0,
+      attempts integer NOT NULL DEFAULT 0,
+      last_error text,
+      next_retry_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      started_at timestamptz,
+      completed_at timestamptz
+    )`,
+    `CREATE TABLE IF NOT EXISTS migration_row_results (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      job_id uuid NOT NULL REFERENCES migration_jobs(id),
+      property_id uuid NOT NULL REFERENCES properties(id),
+      row_index integer NOT NULL,
+      status migration_row_status NOT NULL DEFAULT 'pending',
+      legacy_id varchar(120),
+      haip_id uuid,
+      error text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS migration_row_results_job_row_unique
+      ON migration_row_results (job_id, row_index)`,
     // Integration catalog (global) + per-property enablement.
     `CREATE TABLE IF NOT EXISTS integration_catalog_entries (
       slug varchar(120) PRIMARY KEY,
@@ -1020,6 +1093,7 @@ async function main() {
       permission_key varchar(100) NOT NULL,
       created_at timestamptz NOT NULL DEFAULT now()
     )`,
+    `DROP INDEX IF EXISTS role_permissions_role_perm_unique`,
     `CREATE UNIQUE INDEX IF NOT EXISTS role_permissions_role_perm_unique ON role_permissions (property_id, role_id, permission_key)`,
     `CREATE TABLE IF NOT EXISTS user_roles (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1028,7 +1102,8 @@ async function main() {
       role_id uuid NOT NULL REFERENCES roles(id),
       created_at timestamptz NOT NULL DEFAULT now()
     )`,
-    `CREATE UNIQUE INDEX IF NOT EXISTS user_roles_user_role_unique ON user_roles (user_id, role_id)`,
+    `DROP INDEX IF EXISTS user_roles_user_role_unique`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS user_roles_user_role_unique ON user_roles (user_id, role_id, property_id)`,
     `CREATE INDEX IF NOT EXISTS user_roles_user_idx ON user_roles (user_id)`,
     // Booking Engine — publishable keys + per-property config (guest-facing direct booking)
     `CREATE TABLE IF NOT EXISTS booking_engine_credentials (
@@ -1058,6 +1133,9 @@ async function main() {
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
     )`,
+    `ALTER TABLE booking_engine_config ADD COLUMN IF NOT EXISTS booking_mode varchar(10) NOT NULL DEFAULT 'instant'`,
+    `ALTER TABLE booking_engine_config ADD COLUMN IF NOT EXISTS payment_method_collection varchar(10) NOT NULL DEFAULT 'disabled'`,
+    `ALTER TABLE booking_engine_config ADD COLUMN IF NOT EXISTS form_questions jsonb NOT NULL DEFAULT '[]'::jsonb`,
     `CREATE UNIQUE INDEX IF NOT EXISTS bookings_property_external_channel_unique ON bookings (property_id, external_confirmation, channel_code) WHERE external_confirmation IS NOT NULL AND channel_code IS NOT NULL`,
     // Stay extras / packages
     `CREATE TABLE IF NOT EXISTS services (
@@ -1300,6 +1378,26 @@ async function main() {
     CREATE INDEX IF NOT EXISTS door_lock_credentials_property_status_idx
       ON door_lock_credentials (property_id, status)`));
 
+  await db.execute(sql.raw(`
+    CREATE TABLE IF NOT EXISTS migration_source_credentials (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      property_id uuid NOT NULL REFERENCES properties(id),
+      source_pms varchar(50) NOT NULL,
+      ciphertext text NOT NULL,
+      encryption_key_id varchar(50) NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      rotated_at timestamptz,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )`));
+
+  await db.execute(sql.raw(`
+    CREATE UNIQUE INDEX IF NOT EXISTS migration_source_credentials_property_source_unique
+      ON migration_source_credentials (property_id, source_pms)`));
+
+  await db.execute(sql.raw(`
+    CREATE INDEX IF NOT EXISTS migration_source_credentials_property_idx
+      ON migration_source_credentials (property_id)`));
+
   // iCal calendar bridge (.ics import/export) — availability subtracts ical_blocks
   await db.execute(sql.raw(`
     DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'ical_feed_direction') THEN
@@ -1364,12 +1462,30 @@ async function main() {
     `ALTER TABLE charges ADD COLUMN IF NOT EXISTS house_account_id uuid`,
     // Split-component tax charges link to their parent charge (self-FK).
     `ALTER TABLE charges ADD COLUMN IF NOT EXISTS parent_charge_id uuid`,
+    `ALTER TABLE charges ADD COLUMN IF NOT EXISTS adjusts_charge_id uuid`,
+    `ALTER TABLE charges ADD COLUMN IF NOT EXISTS source_key varchar(255)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS charges_property_folio_source_key_unique ON charges (property_id, folio_id, source_key)`,
     `ALTER TABLE payments ALTER COLUMN folio_id DROP NOT NULL`,
     `ALTER TABLE payments ADD COLUMN IF NOT EXISTS house_account_id uuid`,
     // Group linkage on reservations (KB 14.3) — added via ALTER to avoid a
     // circular FK at table-create time (group_profiles references nothing of
     // reservations, but reservations is created before group_profiles).
     `ALTER TABLE reservations ADD COLUMN IF NOT EXISTS group_profile_id uuid`,
+    `ALTER TABLE reservations ADD COLUMN IF NOT EXISTS accepted_pricing_snapshot jsonb`,
+    `ALTER TABLE payments ADD COLUMN IF NOT EXISTS booking_request_id uuid`,
+    `ALTER TABLE payments ADD COLUMN IF NOT EXISTS idempotency_key varchar(255)`,
+    // NOT `bigserial` -- Postgres expands that pseudo-type into a CREATE
+    // SEQUENCE during statement transformation, BEFORE the ADD COLUMN IF NOT
+    // EXISTS existence check runs, so re-running push-schema.js throws
+    // 'relation "audit_logs_timeline_sequence_seq" already exists' even
+    // though the column itself is a no-op. Found running push-schema.js
+    // twice against the same database (once via run-migrations.js, once
+    // standalone, in the same session) -- explicit sequence + bigint
+    // default is unambiguously idempotent either way.
+    `CREATE SEQUENCE IF NOT EXISTS audit_logs_timeline_sequence_seq`,
+    `ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS timeline_sequence bigint NOT NULL DEFAULT nextval('audit_logs_timeline_sequence_seq')`,
+    `ALTER SEQUENCE audit_logs_timeline_sequence_seq OWNED BY audit_logs.timeline_sequence`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS audit_logs_timeline_sequence_unique ON audit_logs (timeline_sequence)`,
     // Commercial profile billing fields + links (KB 14.3 standing accounts)
     `ALTER TABLE group_profiles ADD COLUMN IF NOT EXISTS billing_address text`,
     `ALTER TABLE group_profiles ADD COLUMN IF NOT EXISTS payment_terms_days varchar(10)`,
@@ -1383,7 +1499,16 @@ async function main() {
     `ALTER TABLE rooms ADD COLUMN IF NOT EXISTS hk_observed_persons integer`,
     `ALTER TABLE rooms ADD COLUMN IF NOT EXISTS hk_observed_at timestamptz`,
     `ALTER TABLE rooms ADD COLUMN IF NOT EXISTS hk_observed_by uuid`,
+    `ALTER TABLE rooms ADD COLUMN IF NOT EXISTS status_changed_at timestamptz NOT NULL DEFAULT now()`,
+    `ALTER TABLE reservations ADD COLUMN IF NOT EXISTS card_guarantee jsonb`,
     `ALTER TABLE rate_restrictions ADD COLUMN IF NOT EXISTS rate_override numeric(12,2)`,
+    `ALTER TABLE guest_reviews ADD COLUMN IF NOT EXISTS external_id varchar(255)`,
+    `ALTER TABLE guest_reviews ADD COLUMN IF NOT EXISTS external_url text`,
+    `ALTER TABLE guest_reviews ADD COLUMN IF NOT EXISTS provider_place_id varchar(255)`,
+    `ALTER TABLE guest_reviews ADD COLUMN IF NOT EXISTS provider_location_id varchar(255)`,
+    `ALTER TABLE guest_reviews ADD COLUMN IF NOT EXISTS provider_channel_id varchar(255)`,
+    `ALTER TABLE guest_reviews ADD COLUMN IF NOT EXISTS last_synced_at timestamptz`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS guest_reviews_property_source_external_unique ON guest_reviews (property_id, source, external_id)`,
   ];
   for (const a of alters) {
     await db.execute(sql.raw(a));
@@ -1393,7 +1518,40 @@ async function main() {
   await client.end();
 }
 
-main().catch((err) => {
-  console.error('Push failed:', err);
-  process.exit(1);
-});
+async function main() {
+  await pushSchema();
+}
+
+// NOT an import.meta.url comparison (tried realpathSync AND plain
+// path.resolve, both wrong for the same reason): tsup's ESM output code-
+// splits this file's top-level statements into a SHARED CHUNK
+// (dist/chunk-*.js), so import.meta.url here resolves to that chunk's own
+// URL, not to push-schema.js's -- confirmed with debug logging, which
+// showed import.meta.url pointing at the chunk file on BOTH the direct
+// `node push-schema.js` invocation and run-migrations.js's import, with
+// process.argv[1] correctly showing 'push-schema.js' each time. Any
+// import.meta.url-based "am I the entry point" check is fundamentally
+// unreliable once a bundler is free to move module code into a shared
+// chunk. Checking argv[1]'s own filename instead sidesteps chunking
+// entirely -- it only asks what script node was told to run, never where
+// the executing code happens to live.
+//
+// WHY THIS MATTERS: run-migrations.ts imports and calls pushSchema()
+// directly (migration-runner.ts), so it never depended on this guard and
+// always worked. permission-smoke.integration.spec.ts's beforeAll runs
+// `node packages/database/dist/push-schema.js` standalone a second time in
+// the same CI job (to prove role_permissions grants survive a re-run
+// against already-seeded data) -- with the guard false, main() was never
+// called, so nothing ran: no thrown error, no output, exit code 0, and
+// integration_service came back with zero grants.
+function isDirectlyExecuted(): boolean {
+  const entry = process.argv[1];
+  return !!entry && /(^|[\\/])push-schema\.(m?js|cjs)$/.test(entry);
+}
+
+if (isDirectlyExecuted()) {
+  main().catch((err) => {
+    console.error('Push failed:', err);
+    process.exit(1);
+  });
+}

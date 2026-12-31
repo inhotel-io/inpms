@@ -18,8 +18,8 @@
     },
     {
       "path": "README.md",
-      "patterns": ["TelivityAI/haip", "telivityai/haip", "HAIP_", "hf.co/telivity/haip-ai", "tools/haip-connect-gpt", "haip/", "haip-connect-gpt"],
-      "reason": "Attribution, historical upstream links, or compatibility-sensitive technical identifiers."
+      "patterns": ["TelivityAI/haip", "telivityai/haip", "HAIP_", "hf.co/telivity/haip-ai", "haip/", "haip_payment_return"],
+      "reason": "Attribution, historical upstream links, or compatibility-sensitive technical identifiers, including the haip_payment_return query parameter the booking widget reads on return from a hosted payment page."
     },
     {
       "path": "AGENTS.md",
@@ -45,16 +45,6 @@
       "path": "apps/booking/README.md",
       "patterns": ["HAIP_", "HAIPDEMO", "haip-booking"],
       "reason": "Existing public API/environment and CSS/embed identifiers."
-    },
-    {
-      "path": "tools/haip-connect-gpt/README.md",
-      "patterns": ["HAIP_", "haip_", "haip-", "haip-connect-gpt"],
-      "reason": "Existing gateway environment, database, source path, and deployment identifiers."
-    },
-    {
-      "path": "tools/haip-connect-gpt/CHATGPT-GPT.md",
-      "patterns": ["HAIP_", "haip_", "haip-connect-gpt"],
-      "reason": "Existing gateway environment and deployment identifiers."
     },
     {
       "path": "prompts/FIRST_SESSION_BOOTSTRAP.md",

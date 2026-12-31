@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/NestJS-framework-E0234E?logo=nestjs&logoColor=white" alt="NestJS" />
   <img src="https://img.shields.io/badge/PostgreSQL-database-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL" />
   <img src="https://img.shields.io/badge/License-Apache%202.0-blue" alt="Apache 2.0 License" />
-<img src="https://img.shields.io/badge/Tests-1417%20passing-brightgreen" alt="1417 Tests Passing" />  <img src="https://img.shields.io/badge/AI%20Agents-12%20built--in-blueviolet" alt="12 AI Agents" />
+  <img src="https://img.shields.io/badge/Tests-2733%20passing-brightgreen" alt="2733 Tests Passing" />  <img src="https://img.shields.io/badge/AI%20Agents-12%20built--in-blueviolet" alt="12 AI Agents" />
 </p>
 
 <p align="center">
@@ -64,7 +64,6 @@ graph TB
     subgraph Clients
         Dashboard["React Dashboard<br/>(Vite + TanStack Query)"]
         BookingWidget["Booking Widget<br/>(Direct Booking Engine)"]
-        ChatGPT["ChatGPT Gateway<br/>(Connect GPT Actions)"]
         OTAIP["OTAIP Agents<br/>(Hotel Search · Rate Compare · Booking)"]
         ThirdParty["Third-Party Systems<br/>(Webhooks · Adapters)"]
     end
@@ -127,7 +126,6 @@ graph TB
     Dashboard -->|HTTP + WebSocket| REST
     Dashboard -->|Real-time| WS
     BookingWidget -->|HTTP| BookingEngine
-    ChatGPT -->|REST| Connect
     OTAIP -->|REST| Connect
     ThirdParty -->|REST| REST
     ThirdParty -->|REST| Integrations
@@ -170,9 +168,9 @@ inPMS includes **12 built-in AI agents** — 5 for revenue management (including
 analyze() → recommend() → execute() → recordOutcome() → train()
 ```
 
-### Orchestration (HAIP-hosted)
+### Orchestration (inPMS-hosted)
 
-HAIP orchestrates its own agents — there is no generic pipeline engine. **RManager** runs the revenue subgraph (`demand_forecast` → pricing / overbooking / channel_mix / group_pickup → one strategy). Ops and guest agents run on external cron or events. **OTAIP** orchestrates OTAIP agents over the Connect API only (Option B). Graph source of truth: `apps/api/src/modules/agent/agent-graph.ts`. Details: [`docs/agents-orchestration.md`](./docs/agents-orchestration.md).
+inPMS orchestrates its own agents — there is no generic pipeline engine. **RManager** runs the revenue subgraph (`demand_forecast` → pricing / overbooking / channel_mix / group_pickup → one strategy). Ops and guest agents run on external cron or events. **OTAIP** orchestrates OTAIP agents over the Connect API only (Option B). Graph source of truth: `apps/api/src/modules/agent/agent-graph.ts`. Details: [`docs/agents-orchestration.md`](./docs/agents-orchestration.md).
 
 ### Operating Modes
 
@@ -400,7 +398,7 @@ Recent backlog deliveries, mapped to the feature sections below. Each slice is a
 - Analytics: average turn time, median turn time, inspection pass rate, maintenance issue rate, breakdown by room type and housekeeper
 
 ### Night Audit & Reporting
-- Automated night audit: room revenue posting, no-show processing, rate validation, day close
+- Automated night audit: room revenue posting, no-show processing, rate validation, day close. The scheduled job is [`scripts/cron/night-audit.sh`](./scripts/cron/night-audit.sh), which posts `"mode": "unattended"` (see [`docs/operations/cron.md`](./docs/operations/cron.md)).
 - AI anomaly detection: 8 anomaly types (incl. cash-drawer variance) with severity ranking and confidence scores
 - Daily revenue reports with department breakdown
 - Occupancy reports with ADR (Average Daily Rate) and RevPAR
@@ -470,13 +468,6 @@ Operator notes for activating existing adapters, metasearch landings on the dire
 - HMAC-signed deliveries with retries; permanent failures raise a critical staff notification
 - See **[`docs/webhooks.md`](./docs/webhooks.md)** for the integration guide (signature verification, payload conventions, fiscal documents, regional compliance examples)
 
-### ChatGPT Gateway (Connect GPT)
-- A standalone, deployable **gateway that exposes inPMS hotel search & booking as a ChatGPT Custom GPT Action** (`tools/haip-connect-gpt`) — guests search availability and create/modify/cancel reservations by chatting
-- A thin, typed client over inPMS's existing **Connect API** (`/api/v1/connect/*`) — no hotel logic is reimplemented; it builds a ChatGPT-importable **OpenAPI 3.1** spec for 6 operations (`searchHotels`, `getProperty`, `create`/`get`/`modify`/`cancelReservation`)
-- **Secure by design** — the gateway injects inPMS's API key server-side (the GPT never sees it), and response guards ensure **only selling prices** reach the model (net/wholesale/cost stripped)
-- **PII-scrubbed tool-call logging** for training, with an optional Supabase/Postgres sink
-- Host-agnostic — ships as a **Vercel** serverless function, a plain Node server, or a Docker container
-
 ### Admin Dashboard
 - React SPA including Dashboard, Front Desk, Reservations, Guests, Rooms, Housekeeping, Folios, Groups, **Commercial**, Cashier, House Accounts, Accounting, Tax, Rate Plans, Night Audit, Reports, Channel Manager, Revenue Management, Communications, Reviews, Settings
 - Revenue Management page: KPI cards, pending AI recommendations with approve/reject, agent performance metrics, per-agent configuration
@@ -516,7 +507,8 @@ Operator notes for activating existing adapters, metasearch landings on the dire
 | OTA Channels | Booking.com + Expedia (EQC) + SiteMinder + DerbySoft | Direct + aggregated OTA connectivity (ARI + content) |
 | XML Processing | fast-xml-parser | Booking.com OTA XML protocol |
 | Package Manager | pnpm workspaces | Monorepo management |
-| Testing | Vitest (1417 tests across 200 test files) | Unit and integration tests || Build | tsup (packages) + Vite (dashboard) + nest build (API) | Fast builds |
+| Testing | Vitest (2733 passing tests across 324 files with passing tests) | Unit and integration tests |
+| Build | tsup (packages) + Vite (dashboard) + nest build (API) | Fast builds |
 | Containers | Docker + docker-compose | Local dev and production deployment |
 | CI/CD | GitHub Actions | Automated testing, builds, and releases |
 
@@ -621,6 +613,11 @@ pnpm --filter @inhotel-io/booking dev             # booking widget dev server (:
 > Stripe or SMTP credentials are required. Set real keys in `.env` only when you
 > want live payments/email.
 
+> **Optional: request-first booking** — STR / coliving properties that need staff
+> approval before a reservation can enable `@inhotel-io/booking-requests`
+> (`pnpm db:migrate:booking-requests`, then `HAIP_BOOKING_REQUESTS=true`). See
+> [`packages/booking-requests/README.md`](./packages/booking-requests/README.md).
+
 ### Deploy to the cloud
 
 One-click deploy a hosted demo (provisions Postgres + Redis, builds, migrates, and
@@ -648,7 +645,7 @@ Before going live, verify the items in [`docs/deployment.md`](./docs/deployment.
 ### Run tests
 
 ```bash
-# All tests (1417 tests across 200 test files)
+# Passing-test count: 2733 test cases across 324 files (skipped excluded)
 
 # API tests only
 pnpm --filter @inhotel-io/api test
@@ -750,9 +747,9 @@ inpms/
 ├── packages/
 │   ├── database/                   # Drizzle ORM schema + migrations
 │   │   └── src/schema/             # Table files (property, room, guest, agent, etc.)
-│   └── shared/                     # Shared types, enums, webhook events
-├── tools/
-│   └── haip-connect-gpt/           # ChatGPT Custom GPT gateway over the Connect API (Vercel; legacy path)
+│   ├── shared/                     # Shared types, enums, webhook events
+│   └── booking-requests/           # Optional request-first booking (flag-gated)
+├── tools/                          # Repo-control and operator tooling
 ├── docker-compose.yml              # PostgreSQL + Redis + Keycloak + API
 ├── CLAUDE.md                       # AI agent constitution
 └── .env.example                    # Environment template
@@ -763,6 +760,8 @@ inpms/
 ## API Reference
 
 All endpoints are prefixed with `/api/v1/` and documented via OpenAPI 3.0. Run the API and visit `http://localhost:3000/docs` for the interactive Swagger UI.
+
+Integrator shape notes (`propertyId` locations, cancel field aliases, response envelopes, pagination, `externalConfirmation`): **[`docs/api-conventions.md`](./docs/api-conventions.md)**.
 
 ### Core Endpoints (~167 total)
 
@@ -781,7 +780,7 @@ POST   /api/v1/agents/:propertyId/train-all                    # Train every ena
 GET    /api/v1/agents/:propertyId/:agentType/decisions         # Decision history
 POST   /api/v1/agents/:propertyId/decisions/:id/approve        # Approve recommendation
 POST   /api/v1/agents/:propertyId/decisions/:id/reject         # Reject recommendation
-POST   /api/v1/agents/:propertyId/decisions/:id/explain        # HAIP AI grounded explanation
+POST   /api/v1/agents/:propertyId/decisions/:id/explain        # inPMS AI grounded explanation
 GET    /api/v1/agents/:propertyId/:agentType/performance       # Performance metrics
 POST   /api/v1/agents/:propertyId/reviews                      # Submit guest review
 GET    /api/v1/agents/:propertyId/reviews                      # List reviews (filter by status/source)
@@ -1040,7 +1039,7 @@ GET    /api/v1/reports/financial-summary            # Financial summary
 GET    /api/v1/reports/occupancy-trend              # Occupancy trend
 
 # Night Audit — 3 endpoints
-POST   /api/v1/night-audit/run                     # Execute night audit
+POST   /api/v1/night-audit/run                     # Execute night audit (cron sends mode=unattended)
 GET    /api/v1/night-audit/runs                    # List audit runs
 GET    /api/v1/night-audit/runs/:id                # Get audit run
 
@@ -1087,15 +1086,13 @@ GET    /api/v1/connect/insights/housekeeping       # Housekeeping optimization
 
 ### How OTAIP Connects
 
-OTAIP's `packages/connect` will have a inPMS adapter (like `AmadeusAdapter`, `DuffelAdapter`). Lodging agents (Domain 4) connect to inPMS via this adapter. Both projects share TypeScript, pnpm, Vitest, and strict TS config.
+OTAIP's `packages/connect` will have an inPMS adapter (like `AmadeusAdapter`, `DuffelAdapter`). Lodging agents (Domain 4) connect to inPMS via this adapter. Both projects share TypeScript, pnpm, Vitest, and strict TS config.
 
 ```
 OTAIP Agent → ConnectAdapter (inPMS) → Connect API → inPMS PMS → PostgreSQL
 ```
 
-The PMS is the product. OTAIP agents are the intelligence on top.
-
-> **ChatGPT too** — `tools/haip-connect-gpt` wraps this same Connect API as a ChatGPT Custom GPT Action (OpenAPI 3.1, server-side key injection, selling-price-only responses), so a guest can search and book straight from ChatGPT. See [`tools/haip-connect-gpt/README.md`](./tools/haip-connect-gpt/README.md).
+The PMS is the product. OTAIP agents are the intelligence on top. External platforms (assistants, aggregators) use the same Connect API with a scoped API key — see [`docs/connect-external-booking.md`](./docs/connect-external-booking.md).
 
 ---
 
@@ -1194,9 +1191,63 @@ inPMS is built in public and contributions are welcome.
 pnpm install          # Install dependencies
 pnpm build            # Build all workspace packages
 pnpm dev              # Start API in dev mode (hot reload)
-pnpm test             # Run all tests (1417 tests, 200 files)
+pnpm test             # Run all tests (2733 passing, 324 files with passes; skipped excluded)
 pnpm lint             # ESLint
 ```
+
+---
+
+## Hosted booking payment returns
+
+For Redsys booking checkout, configure `BOOKING_RETURN_ORIGINS` with the exact
+origins of the pages embedding the booking widget (comma-separated, no wildcard).
+For example: `https://hotel.example,https://www.hotel.example`. Production requires
+HTTPS. Local development can explicitly allow `http://localhost:5174`. Configure
+the corresponding CORS origins for cross-origin widgets as usual.
+
+Run `pnpm db:migrate` before deploying the API changes, including
+`0024_payment_authorization_finalization.sql`,
+`0025_payment_booking_return_reference.sql`,
+`0026_payment_booking_return_destination.sql`, and
+`0027_worldline_webhook_key_unique.sql`. Follow the
+[Redsys credential migration](docs/integrations/payments-redsys.md#existing-installations)
+before accepting payments with previously stored signing keys.
+The widget sends its full embedding-page URL as
+`returnUrl` to `POST /api/v1/booking-engine/book`. The API validates the origin
+before creating a guest or reservation, preserves the host path/query/fragment,
+and binds both provider outcomes to the same randomly generated return reference.
+The booking endpoint no longer accepts separate browser success/failure URLs.
+
+Both provider URLs use the compact API relay
+`/api/v1/booking-return/:reference?propertyId=:propertyId`, including for short
+hotel URLs. It shares the `PUBLIC_API_BASE_URL` configuration used by Redsys
+notifications (with the existing `API_BASE_URL` fallback). The server checks the
+provider's 250-character URL limit before creating booking records. Full hotel
+URLs are stored without the capability and are never truncated. The relay looks
+up the capability hash together with the supplied tenant scope, checks expiry and
+the destination allowlist again, and issues a non-cacheable 303 to that saved
+page with the original reference appended. It accepts no redirect destination or
+payment outcome from the browser.
+
+On return, the widget boots directly into its payment-status view without saved
+router state or browser storage. It polls
+`GET /api/v1/booking-engine/payment-return-status`, using the normal
+`x-booking-key` and an `x-payment-return-reference` header. The response contains
+`status`: `processing`, `succeeded`, `failed`, `cancelled`, or `unavailable`.
+A succeeded or failed payment also includes `reservationStatus`. It does not
+include a confirmation credential. Only server payment state determines the
+result; browser flags are ignored. `succeeded` reports payment authorization.
+`reservationStatus` of `confirmed` means the reservation was confirmed.
+The reference expires seven days after payment creation and cannot retrieve guest
+details, retrieve a confirmation credential, or cancel a booking.
+
+Keep return references out of application, proxy, and analytics logs; the relay
+path reference and the host page's `haip_payment_return` query parameter are
+limited bearer capabilities. The relay sets `Referrer-Policy: no-referrer`.
+A failed return says the booking was cancelled only when `reservationStatus` is
+`cancelled`. Other failed, cancelled, or unverified returns direct guests to
+contact the hotel before trying again, because an earlier booking or payment may
+already exist.
 
 ---
 

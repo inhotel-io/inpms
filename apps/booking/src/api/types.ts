@@ -17,7 +17,40 @@ export interface Branding {
   accentColor?: string | null;
 }
 
+export type BookingMode = 'instant' | 'request';
+export type PaymentMethodCollection = 'required' | 'optional' | 'disabled';
+export type PaymentMethodClientMode = 'mock' | 'stripe' | 'redsys' | 'worldline' | 'unsupported';
+
+/** Hosted-checkout redirect. POST carries form fields; GET navigates to the provider URL. */
+export type PaymentNextAction = {
+  type: 'redirect';
+  url: string;
+  method: 'POST' | 'GET';
+  formFields?: Record<string, string>;
+};
+export type BookingFormQuestionType =
+  | 'short_text'
+  | 'long_text'
+  | 'single_select'
+  | 'multi_select'
+  | 'yes_no'
+  | 'date';
+
+export interface BookingFormQuestion {
+  id: string;
+  label: string;
+  type: BookingFormQuestionType;
+  options?: string[];
+  order: number;
+  isActive: boolean;
+  isRequired: boolean;
+}
+
+export type BookingApplicationAnswer = string | string[] | boolean;
+export type BookingApplicationAnswers = Record<string, BookingApplicationAnswer>;
+
 export interface BookingConfig {
+  propertyId: string;
   isEnabled: boolean;
   displayName?: string | null;
   logoMediaId?: string | null;
@@ -27,6 +60,10 @@ export interface BookingConfig {
   stripePublishableKey?: string | null;
   sellableRoomTypeIds: string[];
   sellableRatePlanIds: string[];
+  bookingMode: BookingMode;
+  paymentMethodCollection: PaymentMethodCollection;
+  paymentMethodClientMode?: PaymentMethodClientMode;
+  formQuestions: BookingFormQuestion[];
 }
 
 // --- Search ---
@@ -153,6 +190,14 @@ export interface BookRequest {
   cardLastFour?: string;
   cardBrand?: string;
   serviceIds?: string[];
+  /** Exact embedding page; the server validates and binds the return reference. */
+  returnUrl?: string;
+}
+
+export interface PaymentReturnStatus {
+  status: 'processing' | 'succeeded' | 'failed' | 'cancelled' | 'unavailable';
+  /** Reservation state. Never a confirmation credential. */
+  reservationStatus?: string;
 }
 
 export interface BookResponse {
@@ -162,9 +207,55 @@ export interface BookResponse {
   status: string;
   currencyCode: string;
   grandTotal: string;
-  deposit?: { paymentId: string; amount: string; status: string } | null;
+  deposit?: {
+    paymentId: string;
+    amount: string;
+    status: string;
+    nextAction?: PaymentNextAction;
+  } | null;
   lineItems: QuoteLineItem[];
   cancellationPolicy: string;
+}
+
+// --- Request to book ---
+
+export interface RequestPaymentMethodSetupRequest {
+  guestEmail: string;
+  applicationId: string;
+  idempotencyKey: string;
+}
+
+export interface RequestPaymentMethodSetupResponse {
+  setupIntentId: string;
+  clientSecret: string;
+  clientMode: 'mock' | 'stripe';
+}
+
+export interface SubmitBookingRequest {
+  idempotencyKey: string;
+  roomTypeId: string;
+  ratePlanId: string;
+  checkIn: string;
+  checkOut: string;
+  guestFirstName: string;
+  guestLastName: string;
+  guestEmail: string;
+  guestPhone?: string;
+  adults: number;
+  children?: number;
+  specialRequests?: string;
+  serviceIds?: string[];
+  applicationAnswers: BookingApplicationAnswers;
+  setupIntentId?: string;
+  consentAccepted?: true;
+  consentText?: string;
+  consentVersion?: string;
+}
+
+export interface BookingRequestAcknowledgement {
+  requestId: string;
+  status: 'pending';
+  message: string;
 }
 
 // --- Manage ---

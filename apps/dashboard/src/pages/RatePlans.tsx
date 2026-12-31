@@ -3,12 +3,13 @@ import { Routes, Route, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { BadgeDollarSign, Plus, ChevronLeft, Pencil, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
-import { moneyString, requirePropertyId } from '../lib/api-helpers';
+import { moneyString, requirePropertyId, requireCurrency } from '../lib/api-helpers';
 import { useProperty } from '../context/PropertyContext';
 import StatusBadge from '../components/ui/StatusBadge';
 import Modal from '../components/ui/Modal';
 import { useTranslation } from 'react-i18next';
 import RatePlanCalendar from '../components/rates/RatePlanCalendar';
+import { formatMoney } from '../lib/money';
 
 interface RatePlan {
   id: string;
@@ -89,7 +90,7 @@ function buildRestrictionBody(form: RestrictionForm) {
 // ---- Rate Plan List ----
 function RatePlanList() {
   const { t } = useTranslation();
-  const { propertyId } = useProperty();
+  const { propertyId, currencyCode } = useProperty();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
@@ -120,6 +121,7 @@ function RatePlanList() {
   const createMutation = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
       const payload: Record<string, unknown> = {
         propertyId,
         name,
@@ -127,7 +129,7 @@ function RatePlanList() {
         type,
         baseAmount: moneyString(baseAmount || '0'),
         roomTypeId,
-        currencyCode: 'USD',
+        currencyCode,
       };
       if (type === 'derived') {
         payload.parentRatePlanId = parentRatePlanId;
@@ -182,9 +184,9 @@ function RatePlanList() {
               <tr key={p.id} onClick={() => navigate(`/rate-plans/${p.id}`)} className={`border-b border-gray-50 cursor-pointer hover:bg-telivity-light-grey/50 ${i % 2 === 1 ? 'bg-gray-50/50' : ''}`}>
                 <td className="px-4 py-3 text-sm font-medium text-telivity-navy">{p.name}</td>
                 <td className="px-4 py-3 text-sm text-telivity-slate">{p.code}</td>
-                <td className="px-4 py-3"><StatusBadge status={p.type === 'bar' ? 'info' : p.type === 'derived' ? 'warning' : 'success'} label={p.type} /></td>
+                <td className="px-4 py-3"><StatusBadge status={p.type === 'bar' ? 'info' : p.type === 'derived' ? 'warning' : 'success'} label={t(`ratePlans.types.${p.type}`, { defaultValue: p.type })} /></td>
                 <td className="px-4 py-3 text-sm text-telivity-slate">{p.roomTypeName ?? '—'}</td>
-                <td className="px-4 py-3 text-sm text-right font-medium">{p.baseAmount != null ? `$${Number(p.baseAmount).toFixed(2)}` : '—'}</td>
+                <td className="px-4 py-3 text-sm text-right font-medium">{p.baseAmount != null ? formatMoney(p.baseAmount, currencyCode) : '—'}</td>
                 <td className="px-4 py-3"><StatusBadge status={p.isActive !== false ? 'success' : 'completed'} label={p.isActive !== false ? t('common.active') : t('common.inactive')} /></td>
               </tr>
             ))}
@@ -205,7 +207,10 @@ function RatePlanList() {
             <div>
               <label className="block text-xs font-medium text-telivity-mid-grey mb-1">{t('ratePlans.type')}</label>
               <select value={type} onChange={(e) => setType(e.target.value)} className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal">
-                <option value="bar">BAR</option><option value="derived">Derived</option><option value="negotiated">Negotiated</option><option value="package">Package</option>
+                <option value="bar">{t('ratePlans.types.bar')}</option>
+                <option value="derived">{t('ratePlans.types.derived')}</option>
+                <option value="negotiated">{t('ratePlans.types.negotiated')}</option>
+                <option value="package">{t('ratePlans.types.package')}</option>
               </select>
             </div>
             <div><label className="block text-xs font-medium text-telivity-mid-grey mb-1">{t('ratePlans.baseAmount')}</label><input type="number" step="0.01" value={baseAmount} onChange={(e) => setBaseAmount(e.target.value)} className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal" /></div>
@@ -363,11 +368,11 @@ function RestrictionsPanel({ ratePlanId }: { ratePlanId: string }) {
             <tr className="border-b border-gray-100">
               <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase">{t('ratePlans.startDate')}</th>
               <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase">{t('ratePlans.endDate')}</th>
-              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase">{t('ratePlans.minLos')}</th>
-              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase">{t('ratePlans.maxLos')}</th>
-              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase">{t('ratePlans.cta')}</th>
-              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase">{t('ratePlans.ctd')}</th>
-              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase">{t('ratePlans.isClosed')}</th>
+              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase" title={t('ratePlans.minLosHint')}>{t('ratePlans.minLos')}</th>
+              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase" title={t('ratePlans.maxLosHint')}>{t('ratePlans.maxLos')}</th>
+              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase" title={t('ratePlans.ctaHint')}>{t('ratePlans.cta')}</th>
+              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase" title={t('ratePlans.ctdHint')}>{t('ratePlans.ctd')}</th>
+              <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase" title={t('ratePlans.stopSellHint')}>{t('ratePlans.isClosed')}</th>
               <th className="px-2 py-2 text-left text-xs font-semibold text-telivity-slate uppercase">{t('ratePlans.dayOfWeekOverrides')}</th>
               <th className="px-2 py-2 text-right text-xs font-semibold text-telivity-slate uppercase">{t('common.actions')}</th>
             </tr>
@@ -435,22 +440,24 @@ function RestrictionsPanel({ ratePlanId }: { ratePlanId: string }) {
             <div>
               <label className="block text-xs font-medium text-telivity-mid-grey mb-1">{t('ratePlans.minLos')}</label>
               <input type="number" min={1} value={form.minLos} onChange={(e) => setForm({ ...form, minLos: e.target.value })} className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm" />
+              <p className="text-[11px] text-telivity-mid-grey mt-1">{t('ratePlans.minLosHint')}</p>
             </div>
             <div>
               <label className="block text-xs font-medium text-telivity-mid-grey mb-1">{t('ratePlans.maxLos')}</label>
               <input type="number" min={1} value={form.maxLos} onChange={(e) => setForm({ ...form, maxLos: e.target.value })} className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm" />
+              <p className="text-[11px] text-telivity-mid-grey mt-1">{t('ratePlans.maxLosHint')}</p>
             </div>
           </div>
           <div className="flex flex-wrap gap-4 text-sm">
-            <label className="inline-flex items-center gap-2">
+            <label className="inline-flex items-center gap-2 cursor-pointer" title={t('ratePlans.ctaHint')}>
               <input type="checkbox" checked={form.closedToArrival} onChange={(e) => setForm({ ...form, closedToArrival: e.target.checked })} />
               {t('ratePlans.cta')}
             </label>
-            <label className="inline-flex items-center gap-2">
+            <label className="inline-flex items-center gap-2 cursor-pointer" title={t('ratePlans.ctdHint')}>
               <input type="checkbox" checked={form.closedToDeparture} onChange={(e) => setForm({ ...form, closedToDeparture: e.target.checked })} />
               {t('ratePlans.ctd')}
             </label>
-            <label className="inline-flex items-center gap-2">
+            <label className="inline-flex items-center gap-2 cursor-pointer" title={t('ratePlans.stopSellHint')}>
               <input type="checkbox" checked={form.isClosed} onChange={(e) => setForm({ ...form, isClosed: e.target.checked })} />
               {t('ratePlans.isClosed')}
             </label>
@@ -483,12 +490,17 @@ function RestrictionsPanel({ ratePlanId }: { ratePlanId: string }) {
 // ---- Rate Plan Detail ----
 function RatePlanDetail() {
   const { t } = useTranslation();
-  const { propertyId } = useProperty();
+  const { propertyId , currencyCode } = useProperty();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [testDate, setTestDate] = useState('');
   const [testNights, setTestNights] = useState('7');
   const [effectiveRate, setEffectiveRate] = useState<number | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editBaseAmount, setEditBaseAmount] = useState('');
+  const [editIsActive, setEditIsActive] = useState(true);
 
   const { data } = useQuery({
     queryKey: ['rate-plans', id, propertyId],
@@ -497,6 +509,34 @@ function RatePlanDetail() {
   });
 
   const plan: RatePlan | null = data?.data ?? data ?? null;
+
+  const openEditPlan = () => {
+    if (!plan) return;
+    setEditName(plan.name ?? '');
+    setEditBaseAmount(plan.baseAmount != null ? String(plan.baseAmount) : '');
+    setEditIsActive(plan.isActive !== false);
+    setEditOpen(true);
+  };
+
+  const updatePlanMutation = useMutation({
+    mutationFn: async () => {
+      requirePropertyId(propertyId);
+      return api.patch(
+        `/v1/rate-plans/${id}`,
+        {
+          name: editName,
+          baseAmount: editBaseAmount,
+          isActive: editIsActive,
+        },
+        { params: { propertyId } },
+      );
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['rate-plans', id] });
+      queryClient.invalidateQueries({ queryKey: ['rate-plans', propertyId] });
+      setEditOpen(false);
+    },
+  });
 
   const testMutation = useMutation({
     mutationFn: () => {
@@ -529,17 +569,25 @@ function RatePlanDetail() {
         <button onClick={() => navigate('/rate-plans')} className="p-1.5 rounded hover:bg-telivity-light-grey"><ChevronLeft size={20} /></button>
         <BadgeDollarSign size={24} className="text-telivity-teal" />
         <h1 className="text-2xl font-semibold text-telivity-navy">{plan.name}</h1>
-        <StatusBadge status={plan.type === 'bar' ? 'info' : 'warning'} label={plan.type} />
+        <StatusBadge status={plan.type === 'bar' ? 'info' : 'warning'} label={t(`ratePlans.types.${plan.type}`, { defaultValue: plan.type })} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white rounded-xl shadow-sm p-6 space-y-3">
-          <h2 className="text-sm font-semibold text-telivity-navy">{t('ratePlans.details')}</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-telivity-navy">{t('ratePlans.details')}</h2>
+            <button
+              onClick={openEditPlan}
+              className="flex items-center gap-1.5 text-telivity-teal hover:text-telivity-navy text-xs font-semibold px-2.5 py-1 rounded-lg border border-telivity-teal/30 hover:bg-telivity-teal/5 transition-colors"
+            >
+              <Pencil size={13} /> {t('common.edit')}
+            </button>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <div><p className="text-xs text-telivity-mid-grey">{t('ratePlans.code')}</p><p className="text-sm font-medium">{plan.code}</p></div>
-            <div><p className="text-xs text-telivity-mid-grey">{t('ratePlans.baseAmount')}</p><p className="text-sm font-medium">{plan.baseAmount != null ? `$${Number(plan.baseAmount).toFixed(2)}` : '—'}</p></div>
+            <div><p className="text-xs text-telivity-mid-grey">{t('ratePlans.baseAmount')}</p><p className="text-sm font-medium">{plan.baseAmount != null ? formatMoney(plan.baseAmount, currencyCode) : '—'}</p></div>
             <div><p className="text-xs text-telivity-mid-grey">{t('ratePlans.roomType')}</p><p className="text-sm font-medium">{plan.roomTypeName ?? '—'}</p></div>
-            <div><p className="text-xs text-telivity-mid-grey">{t('ratePlans.currency')}</p><p className="text-sm font-medium">{plan.currency ?? plan.currencyCode ?? 'USD'}</p></div>
+            <div><p className="text-xs text-telivity-mid-grey">{t('ratePlans.currency')}</p><p className="text-sm font-medium">{plan.currency ?? plan.currencyCode ?? '—'}</p></div>
             {plan.type === 'derived' && (
               <>
                 <div><p className="text-xs text-telivity-mid-grey">{t('ratePlans.parentRatePlan')}</p><p className="text-sm font-medium font-mono">{plan.parentRatePlanId ?? '—'}</p></div>
@@ -560,13 +608,13 @@ function RatePlanDetail() {
           <h2 className="text-sm font-semibold text-telivity-navy mb-3">{t('ratePlans.calculator')}</h2>
           <div className="flex gap-2 flex-wrap">
             <input type="date" value={testDate} onChange={(e) => setTestDate(e.target.value)} className="flex-1 min-w-[140px] border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal" />
-            <input type="number" min={1} value={testNights} onChange={(e) => setTestNights(e.target.value)} placeholder="Nights" className="w-24 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal" />
+            <input type="number" min={1} value={testNights} onChange={(e) => setTestNights(e.target.value)} placeholder={t('ratePlans.nights')} className="w-24 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal" />
             <button onClick={() => testMutation.mutate()} disabled={!testDate || !propertyId || testMutation.isPending} className="bg-telivity-teal text-white rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50">{t('ratePlans.calculate')}</button>
           </div>
           {effectiveRate != null && (
             <div className="mt-4 bg-telivity-light-grey rounded-lg p-4 text-center">
               <p className="text-xs text-telivity-mid-grey">{t('ratePlans.effectiveRateFor', { date: testDate || '—' })}</p>
-              <p className="text-2xl font-semibold text-telivity-navy">${Number(effectiveRate).toFixed(2)}</p>
+              <p className="text-2xl font-semibold text-telivity-navy">{formatMoney(effectiveRate, currencyCode)}</p>
             </div>
           )}
         </div>
@@ -580,6 +628,47 @@ function RatePlanDetail() {
           baseAmount={Number(plan.baseAmount ?? 0)}
         />
       )}
+
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} title={t('ratePlans.details')}>
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-telivity-mid-grey mb-1">{t('ratePlans.nameRequired')}</label>
+            <input
+              type="text"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-telivity-mid-grey mb-1">{t('ratePlans.baseAmount')}</label>
+            <input
+              type="number"
+              step="0.01"
+              value={editBaseAmount}
+              onChange={(e) => setEditBaseAmount(e.target.value)}
+              className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="editIsActive"
+              checked={editIsActive}
+              onChange={(e) => setEditIsActive(e.target.checked)}
+              className="rounded text-telivity-teal focus:ring-telivity-teal"
+            />
+            <label htmlFor="editIsActive" className="text-sm text-telivity-navy">{t('common.active')}</label>
+          </div>
+          <button
+            onClick={() => updatePlanMutation.mutate()}
+            disabled={!editName || !editBaseAmount || updatePlanMutation.isPending}
+            className="w-full bg-telivity-teal text-white rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
+          >
+            {t('common.save')}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

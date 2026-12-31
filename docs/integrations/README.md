@@ -9,6 +9,8 @@ For the full integration catalog, see **[Integration catalog](../INTEGRATIONS.md
 
 For event delivery (signatures, payloads, retries, subscriptions), start with **[Webhooks & events](../webhooks.md)**.
 
+Staff REST request/response conventions (propertyId locations, envelopes, pagination, cancel aliases, external confirmation): **[API conventions](../api-conventions.md)**.
+
 ## Recipes
 
 | Recipe | What it covers |
@@ -18,6 +20,8 @@ For event delivery (signatures, payloads, retries, subscriptions), start with **
 | [Webhooks in Zapier](webhooks-zapier.md) | Webhooks by Zapier catch |
 | [Slack, Teams, Discord](slack-teams-discord.md) | Post inPMS events to chat incoming webhooks |
 | [Connect API key](connect-api-key.md) | `x-api-key` auth, OpenAPI, subscriptions |
+| [Service principal (Keycloak JWT)](service-principal.md) | Staff REST for server integrations — client credentials + `pnpm integration:link` |
+| [Generic OIDC login](oidc-generic.md) | Zitadel, Authentik, Authelia, Entra ID… instead of Keycloak; runtime dashboard auth config |
 | [Folio inbound (POS)](folio-inbound-pos.md) | Post incidental charges from any POS |
 | [Accounting CSV](accounting-csv.md) | Revenue journal / trial balance export |
 | [BI on Postgres](bi-postgres.md) | Read-only DB access for Metabase, Grafana, etc. |
@@ -35,6 +39,8 @@ For event delivery (signatures, payloads, retries, subscriptions), start with **
 | [Compliance market entry](compliance-market-entry.md) | Paid/gated and feature-only packs — never claimed free |
 | [Beds24 & Channex](channel-beds24-channex.md) | Channel manager adapters |
 | [Payments (Adyen/Mollie/Square/Braintree)](payments-adyen-mollie-square-braintree.md) | Additional payment gateways |
+| [Payments (Redsys)](payments-redsys.md) | Spanish TPV Virtual (hosted redirect + REST capture/void/refund) |
+| [Payments (Worldline)](payments-worldline.md) | In-page card hold, capture, cancel, and refund |
 | [Door locks](door-locks-nuki-ttlock-salto.md) | Nuki, TTLock, Salto KS |
 | [SendGrid email](sendgrid-email.md) | Transactional email provider |
 | [WhatsApp Cloud](whatsapp-cloud.md) | Meta WhatsApp Cloud API provider |

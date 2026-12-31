@@ -3,9 +3,10 @@ import { Routes, Route, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Briefcase, Plus, ChevronLeft } from 'lucide-react';
 import { api } from '../lib/api';
-import { requirePropertyId } from '../lib/api-helpers';
+import { requirePropertyId, requireCurrency } from '../lib/api-helpers';
 import { useProperty } from '../context/PropertyContext';
 import Modal from '../components/ui/Modal';
+import { formatMoney } from '../lib/money';
 import { useTranslation } from 'react-i18next';
 
 /** Standing commercial account types (KB 14.3) — excludes event allotment-only. */
@@ -25,7 +26,7 @@ interface CommercialProfile {
 
 function CommercialList() {
   const { t } = useTranslation();
-  const { propertyId } = useProperty();
+  const { propertyId, currencyCode } = useProperty();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
@@ -197,7 +198,7 @@ function CommercialList() {
 function CommercialDetail() {
   const { t } = useTranslation();
   const { id } = useParams<{ id: string }>();
-  const { propertyId } = useProperty();
+  const { propertyId , currencyCode } = useProperty();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [arOpen, setArOpen] = useState(false);
@@ -219,11 +220,12 @@ function CommercialDetail() {
   const createAr = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
       return api.post('/v1/ar/ledgers', {
         propertyId,
         name: profile!.name,
         paymentTermsDays: profile?.paymentTermsDays,
-        currencyCode: 'USD',
+        currencyCode,
         groupProfileId: id,
         description: `Direct bill — ${profile!.name}`,
       });
@@ -281,7 +283,7 @@ function CommercialDetail() {
             {arLedgers.map((l) => (
               <li key={l.id} className="flex justify-between border-b border-gray-50 py-1">
                 <span>{l.name}</span>
-                <span className="font-medium">${Number(l.balance ?? 0).toFixed(2)}</span>
+                <span className="font-medium">{formatMoney(l.balance ?? 0, currencyCode)}</span>
               </li>
             ))}
             {arLedgers.length === 0 && (

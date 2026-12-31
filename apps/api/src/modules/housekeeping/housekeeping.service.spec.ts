@@ -511,6 +511,52 @@ describe('HousekeepingService — CRUD', () => {
     const svc = await createService(db);
     const result = await svc.list({ propertyId: 'prop-001', serviceDate: '2026-04-06' });
     expect(result.data).toHaveLength(1);
+    expect(result.data[0].cleaningDurationMinutes).toBeNull();
+  });
+
+  it('computes cleaningDurationMinutes on finished tasks and validates startDate..endDate range', async () => {
+    const finishedTask = {
+      ...mockTask,
+      status: 'completed',
+      startedAt: new Date('2026-11-10T15:00:00Z'),
+      completedAt: new Date('2026-11-10T15:28:30Z'),
+    };
+    const db = createMockDb();
+    db.select = vi.fn().mockImplementation(() => ({
+      from: vi.fn().mockReturnValue({
+        leftJoin: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            orderBy: vi.fn().mockReturnValue({
+              limit: vi.fn().mockReturnValue({
+                offset: vi.fn().mockReturnValue({
+                  then: (resolve: any) => resolve([{ task: finishedTask, roomNumber: '101' }]),
+                }),
+              }),
+            }),
+            then: (resolve: any) => resolve([{ count: 1 }]),
+          }),
+        }),
+        where: vi.fn().mockReturnValue({
+          then: (resolve: any) => resolve([{ count: 1 }]),
+        }),
+      }),
+    }));
+    const svc = await createService(db);
+    const result = await svc.list({
+      propertyId: 'prop-001',
+      startDate: '2026-11-09',
+      endDate: '2026-11-15',
+    });
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0].cleaningDurationMinutes).toBe(28.5);
+
+    await expect(
+      svc.list({
+        propertyId: 'prop-001',
+        startDate: '2026-11-15',
+        endDate: '2026-11-09',
+      }),
+    ).rejects.toThrow('startDate must be on or before endDate');
   });
 });
 
@@ -565,5 +611,43 @@ describe('HousekeepingService.getOpsForecast', () => {
     const result = await svc.getOpsForecast('prop-001', '2026-04-07');
     expect(result.expectedCheckouts).toBe(0);
     expect(result.expectedStayovers).toBe(0);
+  });
+});
+
+describe('HousekeepingService.generateDirtyRoomTasks', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('creates checkout tasks for vacant dirty rooms without open tasks and skips existing ones', async () => {
+    mockRoomStatusService.getRoomsByStatus.mockResolvedValueOnce([
+      { id: 'room-001', number: '101' },
+      { id: 'room-002', number: '102' },
+    ]);
+    const db = createMockDb({
+      selectResult: [
+        [{ id: 'existing-task' }], // room-001 already has an open checkout task
+        [],                        // room-002 has no open checkout task
+        [{ id: 'room-002' }],      // FK check in create()
+        [{ isAccessible: false }], // room lookup in create()
+        [],                        // VIP check in create()
+      ],
+    });
+    const svc = await createService(db);
+    const result = await svc.generateDirtyRoomTasks('prop-001', '2026-12-24');
+
+    expect(result).toEqual({ created: 1, skipped: 1, dirty: 2 });
+    expect(mockRoomStatusService.getRoomsByStatus).toHaveBeenCalledWith('prop-001', 'vacant_dirty');
+    expect(db.insert).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns zeroes when there are no vacant dirty rooms', async () => {
+    mockRoomStatusService.getRoomsByStatus.mockResolvedValueOnce([]);
+    const db = createMockDb();
+    const svc = await createService(db);
+    const result = await svc.generateDirtyRoomTasks('prop-001', '2026-12-24');
+
+    expect(result).toEqual({ created: 0, skipped: 0, dirty: 0 });
+    expect(db.insert).not.toHaveBeenCalled();
   });
 });

@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { UserPlus, Split, ArrowRightLeft, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
-import { moneyString, requirePropertyId } from '../../lib/api-helpers';
+import { moneyString, requirePropertyId, requireCurrency } from '../../lib/api-helpers';
 import { useToast } from '../ui/Toast';
 import FindGuest from '../guests/FindGuest';
 import type { Guest } from '../../types/guest';
@@ -39,6 +39,8 @@ interface RoomType {
 interface RatePlan {
   id: string;
   name: string;
+  roomTypeId?: string;
+  isActive?: boolean;
 }
 
 interface Room {
@@ -54,19 +56,20 @@ export default function ReservationPartyPanel({
   roomTypeId,
   ratePlanId,
   totalAmount,
-  currencyCode = 'USD',
+  currencyCode,
 }: {
   reservationId: string;
   propertyId: string;
   roomTypeId?: string;
   ratePlanId?: string;
   totalAmount?: string;
-  currencyCode?: string;
+  currencyCode?: string | null;
 }) {
   const { t } = useTranslation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [addOpen, setAddOpen] = useState(false);
+  const [addOverrideOccupancy, setAddOverrideOccupancy] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
   const [moveGuestId, setMoveGuestId] = useState<string | null>(null);
   const [selectedGuest, setSelectedGuest] = useState<Guest | null>(null);
@@ -77,7 +80,9 @@ export default function ReservationPartyPanel({
   const [splitAmount, setSplitAmount] = useState(
     totalAmount ? String(Number(totalAmount) / 2) : '0.00',
   );
+  const [splitOverrideOccupancy, setSplitOverrideOccupancy] = useState(false);
   const [moveTargetId, setMoveTargetId] = useState('');
+  const [moveOverrideOccupancy, setMoveOverrideOccupancy] = useState(false);
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['reservation-guests', reservationId] });
@@ -130,13 +135,22 @@ export default function ReservationPartyPanel({
     enabled: !!propertyId && splitOpen && !!splitRoomTypeId,
   });
 
+  const availableRatePlans = useMemo(() => {
+    const targetRoomTypeId =
+      splitRoomTypeId || rooms.find((r) => r.id === splitRoomId)?.roomTypeId;
+    if (!targetRoomTypeId) return ratePlans.filter((rp) => rp.isActive !== false);
+    return ratePlans.filter(
+      (rp) => (!rp.roomTypeId || rp.roomTypeId === targetRoomTypeId) && rp.isActive !== false,
+    );
+  }, [ratePlans, splitRoomTypeId, splitRoomId, rooms]);
+
   const addMutation = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
       if (!selectedGuest) throw new Error('guest required');
       return api.post(
         `/v1/reservations/${reservationId}/guests`,
-        { guestId: selectedGuest.id },
+        { guestId: selectedGuest.id, overrideMaxOccupancy: addOverrideOccupancy },
         { params: { propertyId } },
       );
     },
@@ -144,6 +158,7 @@ export default function ReservationPartyPanel({
       toast('success', t('reservations.guestAdded'));
       setAddOpen(false);
       setSelectedGuest(null);
+      setAddOverrideOccupancy(false);
       invalidate();
     },
   });
@@ -162,6 +177,7 @@ export default function ReservationPartyPanel({
   const splitMutation = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
+      requireCurrency(currencyCode ?? null);
       return api.post(
         `/v1/reservations/${reservationId}/split`,
         {
@@ -172,6 +188,7 @@ export default function ReservationPartyPanel({
           currencyCode,
           roomId: splitRoomId || undefined,
           adults: Math.max(1, splitGuestIds.length),
+          overrideMaxOccupancy: splitOverrideOccupancy,
         },
         { params: { propertyId } },
       );
@@ -180,6 +197,7 @@ export default function ReservationPartyPanel({
       toast('success', t('reservations.splitSuccess'));
       setSplitOpen(false);
       setSplitGuestIds([]);
+      setSplitOverrideOccupancy(false);
       invalidate();
     },
   });
@@ -190,7 +208,10 @@ export default function ReservationPartyPanel({
       if (!moveGuestId || !moveTargetId) throw new Error('target required');
       return api.post(
         `/v1/reservations/${reservationId}/guests/${moveGuestId}/move`,
-        { targetReservationId: moveTargetId },
+        {
+          targetReservationId: moveTargetId,
+          overrideMaxOccupancy: moveOverrideOccupancy,
+        },
         { params: { propertyId } },
       );
     },
@@ -198,13 +219,14 @@ export default function ReservationPartyPanel({
       toast('success', t('reservations.guestMoved'));
       setMoveGuestId(null);
       setMoveTargetId('');
+      setMoveOverrideOccupancy(false);
       invalidate();
     },
   });
 
   const otherSiblings = siblings.filter((s) => s.id !== reservationId);
   const guestLabel = (o: Occupant) =>
-    `${o.firstName ?? ''} ${o.lastName ?? ''}`.trim() || o.guestId.slice(0, 8);
+    `${o.firstName ?? ''} ${o.lastName ?? ''}`.trim() || (o.guestId ? o.guestId.slice(0, 8) : '—');
 
   const toggleSplitGuest = (guestId: string) => {
     setSplitGuestIds((prev) =>
@@ -328,10 +350,26 @@ export default function ReservationPartyPanel({
         </div>
       )}
 
-      <Modal open={addOpen} onClose={() => { setAddOpen(false); setSelectedGuest(null); }} title={t('reservations.addGuest')}>
+      <Modal
+        open={addOpen}
+        onClose={() => {
+          setAddOpen(false);
+          setSelectedGuest(null);
+          setAddOverrideOccupancy(false);
+        }}
+        title={t('reservations.addGuest')}
+      >
         <div className="space-y-4">
           <p className="text-xs text-telivity-mid-grey">{t('reservations.addGuestHint')}</p>
           <FindGuest selectedGuest={selectedGuest} onSelectGuest={setSelectedGuest} />
+          <label className="flex items-center gap-2 text-xs text-telivity-slate">
+            <input
+              type="checkbox"
+              checked={addOverrideOccupancy}
+              onChange={(e) => setAddOverrideOccupancy(e.target.checked)}
+            />
+            {t('reservations.overrideMaxOccupancy')}
+          </label>
           <button
             type="button"
             disabled={!selectedGuest || addMutation.isPending}
@@ -343,7 +381,15 @@ export default function ReservationPartyPanel({
         </div>
       </Modal>
 
-      <Modal open={splitOpen} onClose={() => setSplitOpen(false)} title={t('reservations.splitToRoom')} wide>
+      <Modal
+        open={splitOpen}
+        onClose={() => {
+          setSplitOpen(false);
+          setSplitOverrideOccupancy(false);
+        }}
+        title={t('reservations.splitToRoom')}
+        wide
+      >
         <div className="space-y-4">
           <p className="text-xs text-telivity-mid-grey">{t('reservations.splitHint')}</p>
           <div>
@@ -400,7 +446,7 @@ export default function ReservationPartyPanel({
                 className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
               >
                 <option value="">{t('common.select', { defaultValue: 'Select' })}</option>
-                {ratePlans.map((rp) => (
+                {availableRatePlans.map((rp) => (
                   <option key={rp.id} value={rp.id}>
                     {rp.name}
                   </option>
@@ -438,6 +484,14 @@ export default function ReservationPartyPanel({
               />
             </div>
           </div>
+          <label className="flex items-center gap-2 text-xs text-telivity-slate">
+            <input
+              type="checkbox"
+              checked={splitOverrideOccupancy}
+              onChange={(e) => setSplitOverrideOccupancy(e.target.checked)}
+            />
+            {t('reservations.overrideMaxOccupancy')}
+          </label>
           <button
             type="button"
             disabled={
@@ -459,6 +513,7 @@ export default function ReservationPartyPanel({
         onClose={() => {
           setMoveGuestId(null);
           setMoveTargetId('');
+          setMoveOverrideOccupancy(false);
         }}
         title={t('reservations.moveGuest')}
       >
@@ -482,6 +537,14 @@ export default function ReservationPartyPanel({
               ))}
             </select>
           </div>
+          <label className="flex items-center gap-2 text-xs text-telivity-slate">
+            <input
+              type="checkbox"
+              checked={moveOverrideOccupancy}
+              onChange={(e) => setMoveOverrideOccupancy(e.target.checked)}
+            />
+            {t('reservations.overrideMaxOccupancy')}
+          </label>
           <button
             type="button"
             disabled={!moveTargetId || moveMutation.isPending}

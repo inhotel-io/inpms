@@ -16,6 +16,7 @@ import {
 } from '@inhotel-io/database';
 import { DRIZZLE } from '../../database/database.module';
 import { reportPaymentSumWhere } from '../payment/payment-ledger';
+import { resolveReportDate } from './resolve-report-date';
 
 @Injectable()
 export class ReportsService {
@@ -103,7 +104,10 @@ export class ReportsService {
       paymentsTotalDec = paymentsTotalDec.plus(amount);
     }
 
-    const adjustmentsDec = new Decimal(adjResult?.total ?? '0');
+    const signedReversalTotal = new Decimal(adjResult?.total ?? '0');
+    const adjustmentsDec = signedReversalTotal.isZero()
+      ? new Decimal(0)
+      : signedReversalTotal.negated();
 
     return {
       date,
@@ -117,7 +121,9 @@ export class ReportsService {
   /**
    * Occupancy Report — room occupancy metrics for a date (KB 5.9).
    */
-  async getOccupancy(propertyId: string, date: string) {
+  async getOccupancy(propertyId: string, date?: string) {
+    const reportDate = resolveReportDate(date);
+
     // Property total rooms
     const [property] = await this.db
       .select({ totalRooms: properties.totalRooms })
@@ -137,14 +143,29 @@ export class ReportsService {
 
     let outOfOrder = 0;
     let outOfService = 0;
-    let occupiedRooms = 0;
+    let occupiedFromRoomStatus = 0;
     for (const row of roomStatusCounts) {
       if (row.status === 'out_of_order') outOfOrder = row.count;
       else if (row.status === 'out_of_service') outOfService = row.count;
-      else if (row.status === 'occupied') occupiedRooms = row.count;
+      else if (row.status === 'occupied') occupiedFromRoomStatus = row.count;
     }
 
     const availableRooms = totalRooms - outOfOrder - outOfService;
+
+    // Room-nights occupied on reportDate (departure exclusive). Prefer stay window
+    // over sticky room.status so stale demo stayovers past departure do not inflate %.
+    const [occupiedStayResult] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(reservations)
+      .where(
+        and(
+          eq(reservations.propertyId, propertyId),
+          sql`${reservations.status} in ('checked_in', 'stayover', 'due_out', 'checked_out')`,
+          lte(reservations.arrivalDate, reportDate),
+          sql`${reservations.departureDate} > ${reportDate}`,
+        ),
+      );
+    const occupiedRooms = occupiedStayResult?.count ?? occupiedFromRoomStatus;
     const occupancyRate = availableRooms > 0 ? occupiedRooms / availableRooms : 0;
 
     // Arrivals (checked in today)
@@ -154,7 +175,7 @@ export class ReportsService {
       .where(
         and(
           eq(reservations.propertyId, propertyId),
-          sql`${reservations.checkedInAt}::date = ${date}`,
+          sql`${reservations.checkedInAt}::date = ${reportDate}`,
         ),
       );
 
@@ -165,11 +186,11 @@ export class ReportsService {
       .where(
         and(
           eq(reservations.propertyId, propertyId),
-          sql`${reservations.checkedOutAt}::date = ${date}`,
+          sql`${reservations.checkedOutAt}::date = ${reportDate}`,
         ),
       );
 
-    // Stayovers (in-house continuing)
+    // Stayovers — in-house continuing on reportDate (same stay-window as occupied)
     const [stayoversResult] = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(reservations)
@@ -177,7 +198,8 @@ export class ReportsService {
         and(
           eq(reservations.propertyId, propertyId),
           sql`${reservations.status} in ('stayover', 'checked_in', 'due_out')`,
-          lte(reservations.arrivalDate, date),
+          lte(reservations.arrivalDate, reportDate),
+          sql`${reservations.departureDate} > ${reportDate}`,
         ),
       );
 
@@ -189,7 +211,7 @@ export class ReportsService {
         and(
           eq(reservations.propertyId, propertyId),
           eq(reservations.status, 'no_show' as any),
-          eq(reservations.arrivalDate, date),
+          eq(reservations.arrivalDate, reportDate),
         ),
       );
 
@@ -201,12 +223,12 @@ export class ReportsService {
         and(
           eq(reservations.propertyId, propertyId),
           eq(reservations.status, 'cancelled' as any),
-          sql`${reservations.cancelledAt}::date = ${date}`,
+          sql`${reservations.cancelledAt}::date = ${reportDate}`,
         ),
       );
 
     return {
-      date,
+      date: reportDate,
       totalRooms,
       outOfOrder,
       outOfService,
@@ -301,15 +323,16 @@ export class ReportsService {
       paymentsByMethod[row.method] = new Decimal(row.total).toNumber();
     }
 
-    // Rooms sold
+    // Rooms sold — room-nights covering `date` (departure exclusive; matches occupancy trend)
     const [roomsSoldResult] = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(reservations)
       .where(
         and(
           eq(reservations.propertyId, propertyId),
-          sql`${reservations.status} in ('checked_in', 'stayover', 'due_out')`,
+          sql`${reservations.status} in ('checked_in', 'stayover', 'due_out', 'checked_out')`,
           lte(reservations.arrivalDate, date),
+          sql`${reservations.departureDate} > ${date}`,
         ),
       );
     const roomsSold = roomsSoldResult?.count ?? 0;
@@ -441,7 +464,8 @@ export class ReportsService {
     const dailyRoomsSold = await this.db
       .select({
         date: sql<string>`d.d::date`,
-        count: sql<number>`count(distinct r.id)::int`,
+        // Must use the drizzle table ref — alias "r" is not in the generated FROM.
+        count: sql<number>`count(distinct ${reservations.id})::int`,
       })
       .from(sql`generate_series(${startDate}::date, ${endDate}::date, '1 day'::interval) as d(d)`)
       .leftJoin(
@@ -895,7 +919,8 @@ export class ReportsService {
     const dailyOnBooks = await this.db
       .select({
         date: sql<string>`d.d::date`,
-        count: sql<number>`count(distinct r.id)::int`,
+        // Must use the drizzle table ref — alias "r" is not in the generated FROM.
+        count: sql<number>`count(distinct ${reservations.id})::int`,
       })
       .from(sql`generate_series(${startDate}::date, ${endDate}::date, '1 day'::interval) as d(d)`)
       .leftJoin(

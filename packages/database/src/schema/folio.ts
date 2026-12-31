@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, boolean, timestamp, numeric, pgEnum, uniqueIndex } from 'drizzle-orm/pg-core';
+import { foreignKey, pgTable, uuid, varchar, text, boolean, timestamp, numeric, pgEnum, uniqueIndex, jsonb } from 'drizzle-orm/pg-core';
 import { properties } from './property.js';
 import { reservations, bookings } from './reservation.js';
 import { guests } from './guest.js';
@@ -56,6 +56,8 @@ export const folios = pgTable('folios', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
+  propertyIdUnique: uniqueIndex('folios_property_id_unique')
+    .on(table.propertyId, table.id),
   uniqueFolioNumber: uniqueIndex('folios_property_folio_number_unique')
     .on(table.propertyId, table.folioNumber),
 }));
@@ -97,7 +99,8 @@ export const charges = pgTable('charges', {
 
   // Tax breakdown (posted separately per KB 5.10)
   taxAmount: numeric('tax_amount', { precision: 12, scale: 2 }).notNull().default('0'),
-  taxRate: numeric('tax_rate', { precision: 5, scale: 4 }), // e.g., 0.0875 for 8.75%
+  // Same scale as tax_rules.rate (percent or fraction).
+  taxRate: numeric('tax_rate', { precision: 8, scale: 4 }),
   taxCode: varchar('tax_code', { length: 20 }), // "TOURIST_TAX", "VAT", "OCCUPANCY"
 
   // Reference
@@ -105,6 +108,12 @@ export const charges = pgTable('charges', {
   isReversal: boolean('is_reversal').notNull().default(false),
   originalChargeId: uuid('original_charge_id').references((): any => charges.id), // FK to self for reversals
   parentChargeId: uuid('parent_charge_id').references((): any => charges.id), // FK to self — tax charges linked to their parent charge
+  // Immutable provenance for signed amendment corrections. Unlike
+  // originalChargeId, this does not make the row a canonical reversal.
+  adjustsChargeId: uuid('adjusts_charge_id'),
+  // Stable, namespaced identity for conflict-safe system posting. Legacy and
+  // manually entered rows remain NULL and cannot collide with these keys.
+  sourceKey: varchar('source_key', { length: 255 }),
 
   // Night audit lock (KB 5.8: transactions locked after day close)
   isLocked: boolean('is_locked').notNull().default(false),
@@ -115,7 +124,17 @@ export const charges = pgTable('charges', {
   postedAt: timestamp('posted_at', { withTimezone: true }).notNull().defaultNow(),
 
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => ({
+  propertyIdUnique: uniqueIndex('charges_property_id_unique')
+    .on(table.propertyId, table.id),
+  propertyFolioSourceKeyUnique: uniqueIndex('charges_property_folio_source_key_unique')
+    .on(table.propertyId, table.folioId, table.sourceKey),
+  adjustsChargeOwnership: foreignKey({
+    name: 'charges_adjusts_charge_property_fkey',
+    columns: [table.propertyId, table.adjustsChargeId],
+    foreignColumns: [table.propertyId, table.id],
+  }),
+}));
 
 /**
  * Payment methods.
@@ -125,6 +144,7 @@ export const paymentMethodEnum = pgEnum('payment_method', [
   'debit_card',
   'cash',
   'bank_transfer',
+  'pix',            // Brazil PIX paid direct to property (manual settle, like bank_transfer)
   'city_ledger',    // Transfer to A/R
   'vcc',            // Virtual Credit Card from OTA (KB 6.2)
   'other',
@@ -153,6 +173,8 @@ export const payments = pgTable('payments', {
   // (KB 13 — house accounts reuse the payments ledger but have no folio).
   folioId: uuid('folio_id').references(() => folios.id),
   houseAccountId: uuid('house_account_id').references(() => houseAccounts.id),
+  bookingRequestId: uuid('booking_request_id'),
+  idempotencyKey: varchar('idempotency_key', { length: 255 }),
 
   method: paymentMethodEnum('method').notNull(),
   status: paymentStatusEnum('status').notNull().default('pending'),
@@ -164,6 +186,19 @@ export const payments = pgTable('payments', {
   // NEVER store raw card data. Stripe/Adyen tokenization only.
   gatewayProvider: varchar('gateway_provider', { length: 20 }), // "stripe", "adyen"
   gatewayTransactionId: varchar('gateway_transaction_id', { length: 255 }),
+  // Hash of the limited guest payment-status capability; never the raw reference.
+  bookingReturnReferenceHash: varchar('booking_return_reference_hash', { length: 64 }),
+  // Prevalidated embedding page for the browser relay; excludes the raw capability.
+  bookingReturnDestination: text('booking_return_destination'),
+  // Server-owned snapshot for authorization that completes asynchronously.
+  // Nullable for synchronous/legacy payments; never populated from public DTOs.
+  authorizationFinalization: jsonb('authorization_finalization').$type<{
+    deposit: {
+      reservationId: string;
+      isRefundable: boolean;
+      autoConfirm: boolean;
+    };
+  }>(),
   gatewayPaymentToken: varchar('gateway_payment_token', { length: 255 }), // Tokenized card reference
   cardLastFour: varchar('card_last_four', { length: 4 }),
   cardBrand: varchar('card_brand', { length: 20 }), // "visa", "mastercard", "amex"
@@ -181,4 +216,19 @@ export const payments = pgTable('payments', {
 
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => ({
+  // `payments_financial_target_check` intentionally lives in migration 0021
+  // and push-schema SQL. Drizzle cannot express the folio/house-account/request
+  // target invariant here without reintroducing the payments ↔ request module
+  // cycle; the PostgreSQL vertical contract verifies the live constraint.
+  //
+  // Request-only unique indexes/checks on `bookingRequestId`
+  // (payments_property_request_id_unique, payments_property_request_parent_id_unique,
+  // payments_booking_request_parent_positive_check, payments_booking_request_child_shape_check)
+  // are declared and owned by packages/booking-requests migrations, not here —
+  // core's schema only needs the plain `bookingRequestId`/`idempotencyKey` columns.
+  propertyIdempotencyKeyUnique: uniqueIndex('payments_property_idempotency_key_unique')
+    .on(table.propertyId, table.idempotencyKey),
+  bookingReturnReferenceUnique: uniqueIndex('payments_booking_return_reference_unique')
+    .on(table.bookingReturnReferenceHash),
+}));

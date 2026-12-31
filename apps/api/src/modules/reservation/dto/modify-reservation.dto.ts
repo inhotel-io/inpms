@@ -1,15 +1,18 @@
-import { IsUUID, IsDateString, IsInt, IsOptional, IsString, IsBoolean, Min, MaxLength } from 'class-validator';
+import { IsUUID, IsInt, IsOptional, IsString, IsBoolean, Min, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { IsCanonicalCalendarDate } from '@inhotel-io/shared';
+import { CardGuaranteeDto } from './card-guarantee.dto';
 
 export class ModifyReservationDto {
   @ApiPropertyOptional({ example: '2024-06-02' })
   @IsOptional()
-  @IsDateString()
+  @IsCanonicalCalendarDate()
   arrivalDate?: string;
 
   @ApiPropertyOptional({ example: '2024-06-06' })
   @IsOptional()
-  @IsDateString()
+  @IsCanonicalCalendarDate()
   departureDate?: string;
 
   @ApiPropertyOptional()
@@ -48,4 +51,10 @@ export class ModifyReservationDto {
   @IsOptional()
   @IsBoolean()
   doNotMove?: boolean;
+
+  @ApiPropertyOptional({ type: () => CardGuaranteeDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CardGuaranteeDto)
+  cardGuarantee?: CardGuaranteeDto | null;
 }

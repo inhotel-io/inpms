@@ -8,9 +8,14 @@ import type {
   CancelResponse,
   QuoteRequest,
   QuoteResponse,
+  RequestPaymentMethodSetupRequest,
+  RequestPaymentMethodSetupResponse,
   SearchRequest,
   SearchResponse,
   SellableServicesResponse,
+  SubmitBookingRequest,
+  BookingRequestAcknowledgement,
+  PaymentReturnStatus,
 } from './types';
 
 /**
@@ -44,6 +49,12 @@ export const api = axios.create({
 setBookingKey(resolveBookingKey());
 
 export const bookingApi = {
+  paymentReturnStatus: async (reference: string): Promise<PaymentReturnStatus> => {
+    const { data } = await api.get<PaymentReturnStatus>('/payment-return-status', {
+      headers: { 'x-payment-return-reference': reference },
+    });
+    return data;
+  },
   config: async (): Promise<BookingConfig> => {
     const { data } = await api.get<BookingConfig>('/config');
     return data;
@@ -66,6 +77,32 @@ export const bookingApi = {
 
   book: async (body: BookRequest): Promise<BookResponse> => {
     const { data } = await api.post<BookResponse>('/book', body);
+    return data;
+  },
+
+  worldlineTokenization: async (): Promise<{
+    hostedTokenizationUrl: string;
+    sri: string | null;
+    tokenizerScriptUrl: string;
+  }> => {
+    const { data } = await api.post('/worldline-tokenization');
+    return data;
+  },
+
+  createRequestPaymentMethodSetup: async (
+    body: RequestPaymentMethodSetupRequest,
+  ): Promise<RequestPaymentMethodSetupResponse> => {
+    const { data } = await api.post<RequestPaymentMethodSetupResponse>(
+      '/request-payment-method-setup',
+      body,
+    );
+    return data;
+  },
+
+  submitRequest: async (
+    body: SubmitBookingRequest,
+  ): Promise<BookingRequestAcknowledgement> => {
+    const { data } = await api.post<BookingRequestAcknowledgement>('/requests', body);
     return data;
   },
 

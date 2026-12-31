@@ -7,7 +7,7 @@ See the **[integration catalog](../INTEGRATIONS.md)** (Channel Managers) for whe
 
 ## Prerequisites
 
-- A inPMS property with room types and rate plans mapped to channel codes (`channelRoomCode`, `channelRateCode`).
+- An inPMS property with room types and rate plans mapped to channel codes (`channelRoomCode`, `channelRateCode`).
 - A channel connection using adapter type `beds24` or `channex`.
 - Vendor credentials (API key / property keys) stored on the connection `config` JSON or in server env vars.
 
@@ -95,7 +95,7 @@ Map inPMS room types to Channex **room_type_id** and rate plans to **rate_plan_i
 - Consecutive identical days are collapsed to `date_from` / `date_to`
 - Responses capture Channex **task ids** in sync logs (`response.taskIds`) for certification
 
-Same inPMS push endpoints as other channel adapters (`push-availability`, `push-rates`, `push-restrictions`).
+Same inPMS push endpoints as other channel adapters (`push/availability`, `push/rates`, `push/restrictions`, `push/full`). Rate/restriction saves and reservation create/modify/cancel also trigger delta pushes automatically.
 
 ### Booking feed + webhook
 
@@ -109,7 +109,7 @@ Or register a Channex webhook to:
 
 `POST /api/v1/channels/inbound/channex/bookings`
 
-HAIP persists the reservation, then ACKs **`booking_revisions/{revisionId}/ack`** (revision id, not booking id).
+inPMS persists the reservation, then ACKs **`booking_revisions/{revisionId}/ack`** (revision id, not booking id).
 
 Console mode applies when `apiKey` or `propertyId` is absent.
 

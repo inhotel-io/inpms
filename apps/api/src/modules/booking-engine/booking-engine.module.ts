@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { BookingEngineController } from './booking-engine.controller';
 import { BookingEngineAdminController } from './booking-engine-admin.controller';
+import { BookingReturnController } from './booking-return.controller';
 import { BookingEngineService } from './booking-engine.service';
 import { BookingEngineConfigService } from './booking-engine-config.service';
 import { BookingThrottleGuard } from './booking-throttle.guard';
@@ -32,7 +33,7 @@ import { PolicyModule } from '../policy/policy.module';
     AncillaryModule,
     PolicyModule,
   ],
-  controllers: [BookingEngineController, BookingEngineAdminController],
+  controllers: [BookingEngineController, BookingEngineAdminController, BookingReturnController],
   providers: [
     BookingEngineService,
     BookingEngineConfigService,
@@ -40,6 +41,16 @@ import { PolicyModule } from '../policy/policy.module';
     BookingEngineScopeGuard,
     BookingThrottleGuard,
   ],
-  exports: [BookingEngineConfigService],
+  exports: [
+    BookingEngineService,
+    BookingEngineConfigService,
+    // Exported so `@inhotel-io/booking-requests`'s `BookingRequestModule.forRoot(...)`
+    // can bind its guard-bridge ports to these same singletons via `useExisting`
+    // (see `apps/api/src/booking-requests.bootstrap.ts`) instead of duplicating
+    // credential/scope/rate-limit logic in the package.
+    BookingKeyGuard,
+    BookingEngineScopeGuard,
+    BookingThrottleGuard,
+  ],
 })
 export class BookingEngineModule {}
