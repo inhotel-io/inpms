@@ -1,6 +1,7 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # WhatsApp Cloud API
 
-Meta WhatsApp Cloud API for guest WhatsApp messages via HAIP notifications.
+Meta WhatsApp Cloud API for guest WhatsApp messages via inPMS notifications.
 
 ## Provider
 

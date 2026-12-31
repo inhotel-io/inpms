@@ -25,7 +25,9 @@ export function Confirmation() {
   return (
     <div className="space-y-6">
       <div className="rounded-md border border-green-200 bg-green-50 p-6 text-center">
-        <p className="text-sm font-medium text-green-700">Booking confirmed</p>
+        <p className="text-sm font-medium text-green-700">
+          Booking confirmed
+        </p>
         <p className="mt-2 text-3xl font-bold tracking-wide text-gray-900">
           {booking.confirmationNumber}
         </p>

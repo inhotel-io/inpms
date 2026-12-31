@@ -10,13 +10,15 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
+import { RequirePermissions } from '../auth/permissions.decorator';
+import { AuditActorCtx, type AuditActor } from '../../common/audit/audit-actor';
 import { RatePlanService } from './rate-plan.service';
 import { CreateRatePlanDto } from './dto/create-rate-plan.dto';
 import { UpdateRatePlanDto } from './dto/update-rate-plan.dto';
 import { CreateRateRestrictionDto } from './dto/create-rate-restriction.dto';
 import { UpdateRateRestrictionDto } from './dto/update-rate-restriction.dto';
 import { EffectiveRateQueryDto } from './dto/effective-rate-query.dto';
+import { resolvePropertyId } from '../../common/property-id';
 
 @ApiTags('rate-plans')
 @Controller('rate-plans')
@@ -24,6 +26,7 @@ export class RatePlanController {
   constructor(private readonly ratePlanService: RatePlanService) {}
 
   @Get()
+  @RequirePermissions('rateplans.read')
   @ApiOperation({ summary: 'Get all rate plans for a property' })
   @ApiQuery({ name: 'propertyId', required: true })
   @ApiResponse({ status: 200, description: 'List of rate plans' })
@@ -32,14 +35,29 @@ export class RatePlanController {
   }
 
   @Post()
-  @Roles('admin', 'general_manager', 'revenue_manager')
-  @ApiOperation({ summary: 'Create new rate plan' })
+  @RequirePermissions('rateplans.manage')
+  @ApiOperation({
+    summary: 'Create new rate plan',
+    description:
+      'propertyId may be sent in the JSON body (preferred) or as ?propertyId= when omitted from the body. If both are sent they must match.',
+  })
+  @ApiQuery({
+    name: 'propertyId',
+    required: false,
+    description: 'Alias when body omits propertyId',
+  })
   @ApiResponse({ status: 201, description: 'Rate plan created' })
-  createRatePlan(@Body() dto: CreateRatePlanDto) {
-    return this.ratePlanService.create(dto);
+  createRatePlan(
+    @Body() dto: CreateRatePlanDto,
+    @Query('propertyId', new ParseUUIDPipe({ optional: true })) queryPropertyId?: string,
+    @AuditActorCtx() actor?: AuditActor,
+  ) {
+    dto.propertyId = resolvePropertyId({ body: dto.propertyId, query: queryPropertyId });
+    return this.ratePlanService.create(dto as CreateRatePlanDto & { propertyId: string }, actor);
   }
 
   @Get(':id')
+  @RequirePermissions('rateplans.read')
   @ApiOperation({ summary: 'Get rate plan by ID' })
   @ApiQuery({ name: 'propertyId', required: true })
   @ApiResponse({ status: 200, description: 'Rate plan found' })
@@ -52,6 +70,7 @@ export class RatePlanController {
   }
 
   @Get(':id/effective-rate')
+  @RequirePermissions('rateplans.read')
   @ApiOperation({
     summary: 'Calculate effective rate (derived chain + LOS + occupancy adjustments)',
   })
@@ -70,7 +89,7 @@ export class RatePlanController {
   }
 
   @Patch(':id')
-  @Roles('admin', 'general_manager', 'revenue_manager')
+  @RequirePermissions('rateplans.manage')
   @ApiOperation({ summary: 'Update rate plan' })
   @ApiQuery({ name: 'propertyId', required: true })
   @ApiResponse({ status: 200, description: 'Rate plan updated' })
@@ -79,13 +98,15 @@ export class RatePlanController {
     @Param('id', ParseUUIDPipe) id: string,
     @Query('propertyId', ParseUUIDPipe) propertyId: string,
     @Body() dto: UpdateRatePlanDto,
+    @AuditActorCtx() actor?: AuditActor,
   ) {
-    return this.ratePlanService.update(id, propertyId, dto);
+    return this.ratePlanService.update(id, propertyId, dto, actor);
   }
 
   // --- Restrictions sub-resource ---
 
   @Get(':id/restrictions')
+  @RequirePermissions('rateplans.read')
   @ApiOperation({ summary: 'Get restrictions for a rate plan' })
   @ApiQuery({ name: 'propertyId', required: true })
   @ApiResponse({ status: 200, description: 'List of restrictions' })
@@ -97,18 +118,19 @@ export class RatePlanController {
   }
 
   @Post(':id/restrictions')
-  @Roles('admin', 'general_manager', 'revenue_manager')
+  @RequirePermissions('rateplans.manage')
   @ApiOperation({ summary: 'Create restriction for a rate plan' })
   @ApiResponse({ status: 201, description: 'Restriction created' })
   createRestriction(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CreateRateRestrictionDto,
+    @AuditActorCtx() actor?: AuditActor,
   ) {
-    return this.ratePlanService.createRestriction(id, dto.propertyId, dto);
+    return this.ratePlanService.createRestriction(id, dto.propertyId, dto, actor);
   }
 
   @Patch(':id/restrictions/:restrictionId')
-  @Roles('admin', 'general_manager', 'revenue_manager')
+  @RequirePermissions('rateplans.manage')
   @ApiOperation({ summary: 'Update a rate restriction' })
   @ApiQuery({ name: 'propertyId', required: true })
   @ApiResponse({ status: 200, description: 'Restriction updated' })
@@ -118,12 +140,13 @@ export class RatePlanController {
     @Param('restrictionId', ParseUUIDPipe) restrictionId: string,
     @Query('propertyId', ParseUUIDPipe) propertyId: string,
     @Body() dto: UpdateRateRestrictionDto,
+    @AuditActorCtx() actor?: AuditActor,
   ) {
-    return this.ratePlanService.updateRestriction(restrictionId, propertyId, dto);
+    return this.ratePlanService.updateRestriction(restrictionId, propertyId, dto, actor);
   }
 
   @Delete(':id/restrictions/:restrictionId')
-  @Roles('admin', 'general_manager', 'revenue_manager')
+  @RequirePermissions('rateplans.manage')
   @ApiOperation({ summary: 'Delete a rate restriction' })
   @ApiQuery({ name: 'propertyId', required: true })
   @ApiResponse({ status: 200, description: 'Restriction deleted' })
@@ -132,7 +155,8 @@ export class RatePlanController {
     @Param('id', ParseUUIDPipe) _id: string,
     @Param('restrictionId', ParseUUIDPipe) restrictionId: string,
     @Query('propertyId', ParseUUIDPipe) propertyId: string,
+    @AuditActorCtx() actor?: AuditActor,
   ) {
-    return this.ratePlanService.deleteRestriction(restrictionId, propertyId);
+    return this.ratePlanService.deleteRestriction(restrictionId, propertyId, actor);
   }
 }

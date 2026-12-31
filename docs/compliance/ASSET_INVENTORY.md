@@ -7,7 +7,7 @@ redistribution rights for each release.
 
 | Asset class | Current references | Distribution treatment |
 | --- | --- | --- |
-| Node base images | `node:20-alpine` in API and mock/gateway Dockerfiles | Docker image provenance and base-image terms must be reviewed at build time. |
+| Node base images | `node:20-alpine` in API and mock Dockerfiles | Docker image provenance and base-image terms must be reviewed at build time. |
 | Databases and cache | `postgres:16-alpine`, `redis:7-alpine` | Deployment dependencies; not bundled into source releases. |
 | Identity | `quay.io/keycloak/keycloak:24.0`, `keycloak-js` | Review Keycloak and JS package notices for the selected versions. |
 | Object storage | `minio/minio:latest` in the development compose stack | Development dependency; pin and review before production distribution. |

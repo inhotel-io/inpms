@@ -16,8 +16,10 @@ POST /night-audit/run
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{ "propertyId": "<uuid>", "businessDate": "2026-07-01" }
+{ "propertyId": "<uuid>", "businessDate": "2026-07-01", "mode": "unattended" }
 ```
+
+`scripts/cron/night-audit.sh` always sends `"mode": "unattended"`. Keep that field when copying this call into EventBridge, Cloud Scheduler, or a Kubernetes CronJob. A request without `mode` (or with `"mode": "manual"`) is a manual close. On an API that distinguishes the two, unattended auto-extends a guest who is still checked in past departure by one night and still rolls the business date; a manual close is blocked until that stay is checked out, extended, or overridden. An API that accepts `mode` and does not branch on it leaves close behavior unchanged.
 
 Role: `admin` or `night_auditor`
 
@@ -34,7 +36,7 @@ Role: `admin`
 
 ## AI agent runs (orchestration)
 
-HAIP does not run in-process agent cron. Use `scripts/cron/agent-runs.sh <agentType>` (or call the API directly).
+inPMS does not run in-process agent cron. Use `scripts/cron/agent-runs.sh <agentType>` (or call the API directly).
 
 ```
 POST /agents/<propertyId>/<agentType>/run?triggeredBy=schedule
@@ -52,7 +54,9 @@ Role: `admin`
 | `0 8 * * *` | `housekeeping` | Daily ops window |
 | `0 */6 * * *` | `cancellation` | Every 6 hours |
 | `0 23 * * *` | `night_audit` | Before night-audit close |
-| Events | `guest_comms`, `review_response` | Reservation lifecycle / review ingest |
+| `0 7 * * *` | `guest_comms` | Pre-arrival, day-of, delayed post-stay, win-back |
+| `0 * * * *` | Review ingest | `POST /reviews/ingest?propertyId=<uuid>` per property |
+| Events | `guest_comms`, `review_response` | Reservation lifecycle (confirmation, welcome) / review ingest |
 | Manual | Any specialist + RManager | Dashboard **Run Now** or `triggeredBy=manual` |
 
 **Do not** independently cron `demand_forecast`, `pricing`, `overbooking`, `channel_mix`, or `group_pickup` — they run via RManager and would double-fire. See [`docs/agents-orchestration.md`](../agents-orchestration.md).
@@ -105,3 +109,16 @@ GET /health
 ```
 
 Use for load balancer / uptime monitoring.
+
+## Review ingest (scheduled pull)
+
+Pull configured review sources (Google Places, TripAdvisor) into `guest_reviews` with dedupe. Run hourly per property when integrations are enabled.
+
+```
+POST /reviews/ingest?propertyId=<uuid>
+Authorization: Bearer <token>
+```
+
+Role: `admin`, `general_manager`, or `night_auditor`
+
+Channex OTA reviews can also arrive via `POST /channels/inbound/channex/reviews` (event `review`) without polling.

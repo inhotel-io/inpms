@@ -1,14 +1,3 @@
-import { SetMetadata } from '@nestjs/common';
-
-export const IS_PUBLIC_KEY = 'isPublic';
-
-/**
- * Mark an endpoint as public — no JWT required.
- * Use for health checks, Stripe webhooks, Swagger, etc.
- *
- * @example
- * @Public()
- * @Get('health')
- * healthCheck() { ... }
- */
-export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
+/** Canonical definition lives in @inhotel-io/shared (used by @inhotel-io/booking-requests too). */
+export { Public, IS_PUBLIC_KEY } from '@inhotel-io/shared';

@@ -8,7 +8,7 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
+import { RequirePermissions } from '../auth/permissions.decorator';
 import { PaymentService } from './payment.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { AuthorizePaymentDto } from './dto/authorize-payment.dto';
@@ -21,7 +21,7 @@ export class PaymentController {
   constructor(private readonly paymentService: PaymentService) {}
 
   @Post()
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Record payment (cash, bank transfer, etc.)' })
   @ApiResponse({ status: 201, description: 'Payment recorded' })
   recordPayment(@Body() dto: CreatePaymentDto) {
@@ -29,11 +29,39 @@ export class PaymentController {
   }
 
   @Post('authorize')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Authorize card payment (pre-auth)' })
   @ApiResponse({ status: 201, description: 'Payment authorized' })
   authorizePayment(@Body() dto: AuthorizePaymentDto) {
     return this.paymentService.authorizePayment(dto);
+  }
+
+  @Get('client-config')
+  @ApiOperation({ summary: 'Payment client mode for the active process gateway' })
+  @ApiResponse({ status: 200, description: 'Client payment configuration' })
+  @ApiQuery({ name: 'propertyId', type: String, required: false })
+  getClientConfig(@Query('propertyId') propertyId?: string) {
+    return this.paymentService.getClientConfig(propertyId);
+  }
+
+  @Post('worldline/tokenization')
+  @RequirePermissions('folios.manage')
+  @ApiOperation({ summary: 'Start an in-page card field for a Worldline hold' })
+  @ApiQuery({ name: 'propertyId', type: String })
+  createWorldlineTokenization(@Query('propertyId', ParseUUIDPipe) propertyId: string) {
+    return this.paymentService.createWorldlineTokenizationSession(propertyId);
+  }
+
+  @Post('worldline/sync')
+  @RequirePermissions('folios.manage')
+  @ApiOperation({ summary: 'Refresh pending Worldline holds for a folio' })
+  @ApiQuery({ name: 'propertyId', type: String })
+  @ApiQuery({ name: 'folioId', type: String })
+  syncWorldlineFolio(
+    @Query('propertyId', ParseUUIDPipe) propertyId: string,
+    @Query('folioId', ParseUUIDPipe) folioId: string,
+  ) {
+    return this.paymentService.syncWorldlineFolio(propertyId, folioId);
   }
 
   @Get()
@@ -56,7 +84,7 @@ export class PaymentController {
   }
 
   @Post(':id/capture')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations')
+  @RequirePermissions('folios.manage')
   @ApiOperation({ summary: 'Capture authorized payment' })
   @ApiResponse({ status: 200, description: 'Payment captured' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -68,7 +96,7 @@ export class PaymentController {
   }
 
   @Post(':id/void')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations')
+  @RequirePermissions('payments.refund')
   @ApiOperation({ summary: 'Void authorized payment' })
   @ApiResponse({ status: 200, description: 'Payment voided' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -80,7 +108,7 @@ export class PaymentController {
   }
 
   @Post(':id/refund')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations')
+  @RequirePermissions('payments.refund')
   @ApiOperation({ summary: 'Refund captured payment' })
   @ApiResponse({ status: 200, description: 'Payment refunded' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -93,7 +121,7 @@ export class PaymentController {
   }
 
   @Post(':id/correct')
-  @Roles('admin', 'general_manager', 'front_desk', 'reservations')
+  @RequirePermissions('payments.refund')
   @ApiOperation({ summary: 'Correct a payment via the void/refund/adjust matrix (KB 14.1)' })
   @ApiResponse({ status: 200, description: 'Payment corrected' })
   correctPayment(

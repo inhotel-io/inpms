@@ -10,7 +10,7 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
+import { RequirePermissions } from '../auth/permissions.decorator';
 import { NightAuditService } from './night-audit.service';
 import { RunAuditDto } from './dto/run-audit.dto';
 
@@ -20,9 +20,14 @@ export class NightAuditController {
   constructor(private readonly nightAuditService: NightAuditService) {}
 
   @Post('/run')
-  @Roles('admin', 'general_manager', 'night_auditor', 'accounting')
+  @RequirePermissions('nightaudit.run')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Execute night audit for a business date' })
+  @ApiOperation({
+    summary: 'Execute night audit for a business date',
+    description:
+      'Scheduled callers (scripts/cron/night-audit.sh) send mode "unattended". ' +
+      'Omit mode, or send "manual", for a staff close. This service accepts the field and does not change close behavior based on it.',
+  })
   async runAudit(@Body() dto: RunAuditDto) {
     return this.nightAuditService.runAudit(dto);
   }

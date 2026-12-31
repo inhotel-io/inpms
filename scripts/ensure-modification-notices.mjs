@@ -9,7 +9,9 @@ const args = process.argv.slice(2);
 const checkOnly = args.includes('--check');
 const baseIndex = args.indexOf('--base');
 const base = baseIndex >= 0 ? args[baseIndex + 1] : null;
-const diffArguments = base ? ['diff', '--name-only', `${base}...HEAD`] : ['diff', '--name-only'];
+// Only files the base has too. Files we added were not modified from upstream, and a comment on
+// line 1 would break some of them (YAML front matter in catalog/okf.md, the generated okf-notify.yml).
+const diffArguments = base ? ['diff', '--name-only', '--diff-filter=M', `${base}...HEAD`] : ['diff', '--name-only'];
 const files = execFileSync('git', diffArguments, { encoding: 'utf8' })
   .split(/\r?\n/)
   .filter(Boolean);

@@ -1,16 +1,35 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Routes, Route, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Receipt, ChevronLeft, Plus, Lock, RotateCcw, Split, ArrowRightLeft, CreditCard } from 'lucide-react';
 import { api } from '../lib/api';
-import { moneyString, requirePropertyId } from '../lib/api-helpers';
+import { moneyString, requirePropertyId, requireCurrency } from '../lib/api-helpers';
+import { formatMoney, formatMoneyPlain } from '../lib/money';
+import {
+  submitRedirectNextAction,
+  type RedirectNextAction,
+} from '../lib/submit-redirect-next-action';
+import {
+  WORLDLINE_SYNC_DEADLINE_MS,
+  WORLDLINE_SYNC_INTERVAL_MS,
+  worldlineSyncShouldContinue,
+  worldlineSyncToast,
+} from '../lib/worldline-sync';
 import { useProperty } from '../context/PropertyContext';
 import { useToast } from '../components/ui/Toast';
 import StatusBadge from '../components/ui/StatusBadge';
 import Modal from '../components/ui/Modal';
 import { StripeProvider } from '../components/payment/StripeProvider';
 import { CardInput } from '../components/payment/CardInput';
+import { WorldlineCard } from '../components/payment/WorldlineCard';
+
+interface PaymentClientConfig {
+  provider?: string;
+  clientMode?: 'mock' | 'stripe' | 'redsys' | 'worldline' | 'unsupported';
+  redsysConfigured?: boolean;
+  worldlineConfigured?: boolean;
+}
 
 interface Folio {
   id: string;
@@ -66,6 +85,7 @@ interface Payment {
   amount: number;
   method: string;
   status: string;
+  gatewayProvider?: string;
   gatewayReference?: string;
   originalPaymentId?: string;
   createdAt: string;
@@ -132,7 +152,7 @@ function FolioList() {
                 <td className="px-4 py-3 text-sm text-telivity-slate">{f.guestName ?? '—'}</td>
                 <td className="px-4 py-3"><StatusBadge status={f.type === 'guest' ? 'info' : 'warning'} label={t(`folios.${f.type}`, { defaultValue: f.type })} /></td>
                 <td className="px-4 py-3"><StatusBadge status={f.status === 'open' ? 'pending' : f.status === 'settled' ? 'success' : 'completed'} label={t(`folios.${f.status}`, { defaultValue: f.status })} /></td>
-                <td className="px-4 py-3 text-sm font-medium text-right">${Number(f.balance ?? 0).toFixed(2)}</td>
+                <td className="px-4 py-3 text-sm font-medium text-right">{formatMoney(f.balance ?? 0, f.currencyCode)}</td>
               </tr>
             ))}
             {folios.length === 0 && (
@@ -242,14 +262,17 @@ function SplitFolioPanel({
   });
 
   const createSplitFolio = useMutation({
-    mutationFn: () =>
-      api.post('/v1/folios', {
+    mutationFn: () => {
+      requirePropertyId(propertyId);
+      requireCurrency(folio.currencyCode ?? null);
+      return api.post('/v1/folios', {
         propertyId,
         reservationId,
         guestId: folio.guestId,
         type: 'guest',
-        currencyCode: folio.currencyCode ?? 'USD',
-      }),
+        currencyCode: folio.currencyCode,
+      });
+    },
     onSuccess: () => {
       refetchSiblings();
       setSplitOpen(false);
@@ -398,7 +421,7 @@ function SplitFolioPanel({
                 <option value="">{t('folios.selectCharge')}</option>
                 {movableCharges.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.serviceDate} · {c.description} · ${Number(c.amount).toFixed(2)}
+                    {c.serviceDate} · {c.description} · {formatMoney(c.amount, folio.currencyCode)}
                   </option>
                 ))}
               </select>
@@ -450,6 +473,7 @@ function FolioDetail() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [chargeOpen, setChargeOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [arTransferOpen, setArTransferOpen] = useState(false);
@@ -461,6 +485,11 @@ function FolioDetail() {
   const [payAmount, setPayAmount] = useState('');
   const [authorizeOpen, setAuthorizeOpen] = useState(false);
   const [authAmount, setAuthAmount] = useState('');
+  const [worldlineWatch, setWorldlineWatch] = useState<{
+    propertyId: string;
+    folioId: string;
+    startedAt: number;
+  } | null>(null);
   const [refundTarget, setRefundTarget] = useState<Payment | null>(null);
   const [refundAmount, setRefundAmount] = useState('');
   const [correctTarget, setCorrectTarget] = useState<Payment | null>(null);
@@ -493,23 +522,137 @@ function FolioDetail() {
   const arLedgers: { id: string; name: string; balance?: string }[] =
     arLedgersData?.data ?? arLedgersData ?? [];
 
-  const folio: Folio | null = folioData?.data ?? folioData ?? null;
-  const charges: Charge[] = chargesData?.data ?? chargesData ?? [];
-  const payments: Payment[] = paymentsData?.data ?? paymentsData ?? [];
-  const currencyCode = folio?.currencyCode ?? 'USD';
-
-  const reversedIds = new Set(
-    charges.filter((c) => c.isReversal && c.originalChargeId).map((c) => c.originalChargeId!),
-  );
+  const { data: clientConfigData } = useQuery({
+    queryKey: ['payments-client-config', propertyId],
+    queryFn: () =>
+      api
+        .get<PaymentClientConfig>('/v1/payments/client-config', { params: { propertyId } })
+        .then((r) => r.data),
+    enabled: !!propertyId,
+  });
+  const paymentClientMode = clientConfigData?.clientMode ?? 'stripe';
+  const isRedsysClient = paymentClientMode === 'redsys';
+  const isWorldlineClient = paymentClientMode === 'worldline';
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['folios'] });
     queryClient.invalidateQueries({ queryKey: ['payments'] });
   };
 
+  useEffect(() => {
+    const redsysReturn = searchParams.get('redsys');
+    const worldlineReturn = searchParams.get('worldline');
+    if (!redsysReturn && worldlineReturn !== 'return') return;
+    // Wait until the folio identity is known. Stripping the query first would
+    // drop the only signal that a hosted checkout needs a server status read.
+    if (worldlineReturn === 'return' && (!propertyId || !id)) return;
+    if (redsysReturn === 'ok') {
+      toast('success', 'Returned from Redsys. Payment status updates when the bank notification arrives.');
+      invalidate();
+    } else if (redsysReturn === 'ko') {
+      toast('error', 'Redsys payment was cancelled or declined.');
+    } else if (worldlineReturn === 'return' && propertyId && id) {
+      const watchPropertyId = propertyId;
+      const watchFolioId = id;
+      setWorldlineWatch((current) => (
+        current?.folioId === watchFolioId && current.propertyId === watchPropertyId
+          ? current
+          : { propertyId: watchPropertyId, folioId: watchFolioId, startedAt: Date.now() }
+      ));
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('redsys');
+    next.delete('worldline');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, propertyId, id]);
+
+  useEffect(() => {
+    if (!worldlineWatch) return;
+    let stopped = false;
+    const { propertyId: watchPropertyId, folioId, startedAt } = worldlineWatch;
+    let lastSignature = '';
+    const read = () => {
+      const elapsed = Date.now() - startedAt;
+      if (!worldlineSyncShouldContinue(['pending'], elapsed)) {
+        stopped = true;
+        setWorldlineWatch(null);
+        return;
+      }
+      api.post<{ payments?: { status: string }[] }>('/v1/payments/worldline/sync', null, {
+        params: { propertyId: watchPropertyId, folioId },
+      })
+        .then((res) => {
+          if (stopped) return;
+          const statuses = (res.data?.payments ?? []).map((row) => row.status);
+          const notice = worldlineSyncToast(statuses);
+          const signature = statuses.slice().sort().join('|');
+          if (notice && signature !== lastSignature) {
+            lastSignature = signature;
+            toast(notice.tone, notice.message);
+          }
+          invalidate();
+          if (!notice || !worldlineSyncShouldContinue(statuses, Date.now() - startedAt)) {
+            stopped = true;
+            setWorldlineWatch(null);
+          }
+        })
+        .catch(() => {
+          if (stopped) return;
+          if (lastSignature !== 'error') {
+            lastSignature = 'error';
+            toast('info', 'Card authorization is still being checked.');
+          }
+          invalidate();
+          if (!worldlineSyncShouldContinue(['pending'], Date.now() - startedAt)) {
+            stopped = true;
+            setWorldlineWatch(null);
+          }
+        });
+    };
+    read();
+    const timer = setInterval(read, WORLDLINE_SYNC_INTERVAL_MS);
+    const remaining = WORLDLINE_SYNC_DEADLINE_MS - (Date.now() - startedAt);
+    const deadline = setTimeout(() => {
+      stopped = true;
+      setWorldlineWatch(null);
+    }, Math.max(remaining, 0));
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      clearTimeout(deadline);
+    };
+  }, [worldlineWatch]);
+
+  const folio: Folio | null = folioData?.data ?? folioData ?? null;
+  const charges: Charge[] = chargesData?.data ?? chargesData ?? [];
+  const payments: Payment[] = paymentsData?.data ?? paymentsData ?? [];
+  const pendingWorldlineKey = payments
+    .filter((payment) => payment.status === 'pending' && payment.gatewayProvider === 'worldline')
+    .map((payment) => `${payment.id}:${payment.createdAt}`)
+    .join('|');
+
+  useEffect(() => {
+    if (!propertyId || !id || !pendingWorldlineKey) return;
+    const pending = payments.filter((payment) => payment.status === 'pending' && payment.gatewayProvider === 'worldline');
+    const startedAt = Math.min(...pending.map((payment) => new Date(payment.createdAt).getTime()));
+    if (!Number.isFinite(startedAt) || Date.now() - startedAt >= WORLDLINE_SYNC_DEADLINE_MS) return;
+    setWorldlineWatch((current) => {
+      if (current?.folioId === id && current.propertyId === propertyId) {
+        return current.startedAt <= startedAt ? current : { ...current, startedAt };
+      }
+      return { propertyId, folioId: id, startedAt };
+    });
+  }, [pendingWorldlineKey, propertyId, id]);
+  const currencyCode = folio?.currencyCode ?? null;
+
+  const reversedIds = new Set(
+    charges.filter((c) => c.isReversal && c.originalChargeId).map((c) => c.originalChargeId!),
+  );
+
   const postChargeMutation = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
       return api.post(`/v1/folios/${id}/charges`, {
         propertyId,
         type: chargeType,
@@ -530,6 +673,7 @@ function FolioDetail() {
   const recordPaymentMutation = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
       return api.post('/v1/payments', {
         folioId: id,
         propertyId,
@@ -542,12 +686,14 @@ function FolioDetail() {
   });
 
   /**
-   * Card pre-auth (KB 14.1). The card itself is tokenized by Stripe.js in the
-   * browser — only the pm_xxx PaymentMethod id reaches HAIP (PCI DSS).
+   * Card pre-auth (KB 14.1). Stripe and Worldline tokenize in the browser.
+   * HAIP receives pm_xxx or a hosted tokenization id. Redsys returns a
+   * hosted-checkout nextAction to POST.
    */
   const authorizeMutation = useMutation({
     mutationFn: (pm: { id: string; card?: { last4: string; brand: string } }) => {
       requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
       return api.post('/v1/payments/authorize', {
         folioId: id,
         propertyId,
@@ -560,6 +706,64 @@ function FolioDetail() {
       });
     },
     onSuccess: () => {
+      invalidate();
+      setAuthorizeOpen(false);
+      setAuthAmount('');
+      toast('success', t('folios.authorizeSuccess'));
+    },
+  });
+
+  const redsysAuthorizeMutation = useMutation({
+    mutationFn: () => {
+      requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
+      const folioUrl = `${window.location.origin}${window.location.pathname}`;
+      return api.post<{ nextAction?: RedirectNextAction }>('/v1/payments/authorize', {
+        folioId: id,
+        propertyId,
+        amount: moneyString(authAmount),
+        currencyCode,
+        gatewayProvider: 'redsys',
+        gatewayPaymentToken: 'redsys_redirect',
+        redirectUrlOk: `${folioUrl}?redsys=ok`,
+        redirectUrlKo: `${folioUrl}?redsys=ko`,
+      });
+    },
+    onSuccess: (res) => {
+      const nextAction = res.data?.nextAction;
+      if (nextAction?.type === 'redirect') {
+        submitRedirectNextAction(nextAction);
+        return;
+      }
+      invalidate();
+      setAuthorizeOpen(false);
+      setAuthAmount('');
+      toast('success', t('folios.authorizeSuccess'));
+    },
+  });
+
+  const worldlineAuthorizeMutation = useMutation({
+    mutationFn: (hostedTokenizationId: string) => {
+      requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
+      const folioUrl = `${window.location.origin}${window.location.pathname}`;
+      return api.post<{ nextAction?: RedirectNextAction }>('/v1/payments/authorize', {
+        folioId: id,
+        propertyId,
+        amount: moneyString(authAmount),
+        currencyCode,
+        gatewayProvider: 'worldline',
+        gatewayPaymentToken: hostedTokenizationId,
+        redirectUrlOk: `${folioUrl}?worldline=return`,
+        redirectUrlKo: `${folioUrl}?worldline=return`,
+      });
+    },
+    onSuccess: (res) => {
+      const nextAction = res.data?.nextAction;
+      if (nextAction?.type === 'redirect') {
+        submitRedirectNextAction(nextAction);
+        return;
+      }
       invalidate();
       setAuthorizeOpen(false);
       setAuthAmount('');
@@ -648,7 +852,7 @@ function FolioDetail() {
         <StatusBadge status={folio.status === 'open' ? 'pending' : 'success'} label={t(`folios.${folio.status}`, { defaultValue: folio.status })} />
         <div className="ml-auto text-right">
           <p className="text-xs text-telivity-mid-grey">{t('folios.balance')}</p>
-          <p className="text-2xl font-semibold text-telivity-navy">${Number(folio.balance ?? 0).toFixed(2)}</p>
+          <p className="text-2xl font-semibold text-telivity-navy">{formatMoney(folio.balance ?? 0, folio.currencyCode)}</p>
         </div>
       </div>
 
@@ -679,7 +883,7 @@ function FolioDetail() {
                   <td className="py-2 text-sm text-telivity-slate">{c.serviceDate}</td>
                   <td className="py-2 text-sm text-telivity-navy">{c.description} {c.isLocked && <Lock size={12} className="inline text-telivity-mid-grey" />}</td>
                   <td className="py-2 text-sm text-telivity-slate">{t(`folios.chargeTypes.${c.type}`, { defaultValue: c.type })}</td>
-                  <td className="py-2 text-sm text-right font-medium">${Number(c.amount).toFixed(2)}</td>
+                  <td className="py-2 text-sm text-right font-medium">{formatMoney(c.amount, folio.currencyCode)}</td>
                   <td className="py-2 text-right">
                     {!c.isReversal && !reversedIds.has(c.id) && !c.isLocked && folio.status === 'open' && (
                       <button onClick={() => { if (confirm('Reverse this charge?')) reverseMutation.mutate(c.id); }} className="text-telivity-orange text-xs hover:underline">
@@ -727,7 +931,7 @@ function FolioDetail() {
               return (
                 <div key={p.id} className="flex items-start justify-between py-2 border-b border-gray-50 last:border-0 gap-2">
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-telivity-navy">${Number(p.amount).toFixed(2)}</p>
+                    <p className="text-sm font-medium text-telivity-navy">{formatMoney(p.amount, folio.currencyCode)}</p>
                     <p className="text-xs text-telivity-mid-grey">{t(`folios.paymentMethods.${p.method}`, { defaultValue: p.method })} &middot; {p.createdAt?.split('T')[0]}</p>
                     <div className="flex flex-wrap gap-2 mt-1">
                       {canCapture && (
@@ -838,7 +1042,11 @@ function FolioDetail() {
           <div>
             <label className="block text-xs font-medium text-telivity-mid-grey mb-1">{t('folios.method')}</label>
             <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal">
-              <option value="cash">{t('folios.paymentMethods.cash')}</option><option value="credit_card">{t('folios.paymentMethods.credit_card')}</option><option value="debit_card">{t('folios.paymentMethods.debit_card')}</option><option value="bank_transfer">{t('folios.paymentMethods.bank_transfer')}</option>
+              <option value="cash">{t('folios.paymentMethods.cash')}</option>
+              <option value="pix">{t('folios.paymentMethods.pix')}</option>
+              <option value="credit_card">{t('folios.paymentMethods.credit_card')}</option>
+              <option value="debit_card">{t('folios.paymentMethods.debit_card')}</option>
+              <option value="bank_transfer">{t('folios.paymentMethods.bank_transfer')}</option>
             </select>
           </div>
           <div>
@@ -849,7 +1057,7 @@ function FolioDetail() {
         </div>
       </Modal>
 
-      {/* Card pre-auth — Stripe.js tokenizes the card in the browser. */}
+      {/* Card pre-auth — Stripe Elements or Redsys hosted redirect. */}
       <Modal open={authorizeOpen} onClose={() => setAuthorizeOpen(false)} title={t('folios.authorizeCard')}>
         <div className="space-y-4">
           <div>
@@ -862,18 +1070,59 @@ function FolioDetail() {
               className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal"
             />
           </div>
-          <p className="text-xs text-telivity-mid-grey">{t('folios.authorizeHint')}</p>
-          {Number(authAmount) > 0 ? (
-            <StripeProvider>
-              <CardInput
-                submitLabel={t('folios.authorize')}
-                disabled={authorizeMutation.isPending}
-                onPaymentMethod={(pm) => authorizeMutation.mutate(pm)}
-                onError={(msg) => toast('error', msg)}
-              />
-            </StripeProvider>
+          {isRedsysClient ? (
+            <>
+              <p className="text-xs text-telivity-mid-grey">
+                Guest will complete 3DS on Redsys and return to this folio.
+              </p>
+              {Number(authAmount) > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => redsysAuthorizeMutation.mutate()}
+                  disabled={redsysAuthorizeMutation.isPending}
+                  className="w-full bg-telivity-teal text-white rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
+                >
+                  {redsysAuthorizeMutation.isPending
+                    ? t('common.loading')
+                    : 'Authorize with Redsys'}
+                </button>
+              ) : (
+                <p className="text-xs text-telivity-mid-grey">{t('folios.authorizeEnterAmount')}</p>
+              )}
+            </>
+          ) : isWorldlineClient ? (
+            <>
+              <p className="text-xs text-telivity-mid-grey">
+                Enter the card on this page. A bank challenge can still leave HAIP, and the return URL is not proof of payment.
+              </p>
+              {authorizeOpen && Number(authAmount) > 0 && propertyId ? (
+                <WorldlineCard
+                  propertyId={propertyId}
+                  submitLabel={t('folios.authorize')}
+                  disabled={worldlineAuthorizeMutation.isPending}
+                  onToken={(hostedTokenizationId) => worldlineAuthorizeMutation.mutate(hostedTokenizationId)}
+                  onError={(msg) => toast('error', msg)}
+                />
+              ) : (
+                <p className="text-xs text-telivity-mid-grey">{t('folios.authorizeEnterAmount')}</p>
+              )}
+            </>
           ) : (
-            <p className="text-xs text-telivity-mid-grey">{t('folios.authorizeEnterAmount')}</p>
+            <>
+              <p className="text-xs text-telivity-mid-grey">{t('folios.authorizeHint')}</p>
+              {Number(authAmount) > 0 ? (
+                <StripeProvider>
+                  <CardInput
+                    submitLabel={t('folios.authorize')}
+                    disabled={authorizeMutation.isPending}
+                    onPaymentMethod={(pm) => authorizeMutation.mutate(pm)}
+                    onError={(msg) => toast('error', msg)}
+                  />
+                </StripeProvider>
+              ) : (
+                <p className="text-xs text-telivity-mid-grey">{t('folios.authorizeEnterAmount')}</p>
+              )}
+            </>
           )}
         </div>
       </Modal>
@@ -881,16 +1130,19 @@ function FolioDetail() {
       <Modal open={!!refundTarget} onClose={() => setRefundTarget(null)} title={t('folios.refund')}>
         <div className="space-y-4">
           <p className="text-sm text-telivity-mid-grey">
-            {t('folios.refundHint', { amount: Number(refundTarget?.amount ?? 0).toFixed(2) })}
+            {t('folios.refundHint', { amount: formatMoney(refundTarget?.amount ?? 0, folio.currencyCode) })}
           </p>
           <div>
             <label className="block text-xs font-medium text-telivity-mid-grey mb-1">{t('folios.refundAmountOptional')}</label>
+            {/* The placeholder is a value the user TYPES: no symbol, but still
+                the currency's own number of decimals. A yen placeholder reading
+                151110.00 invites someone to type minor units that do not exist. */}
             <input
               type="number"
               step="0.01"
               value={refundAmount}
               onChange={(e) => setRefundAmount(e.target.value)}
-              placeholder={Number(refundTarget?.amount ?? 0).toFixed(2)}
+              placeholder={formatMoneyPlain(refundTarget?.amount ?? 0, folio.currencyCode)}
               className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal"
             />
           </div>
@@ -934,7 +1186,7 @@ function FolioDetail() {
       <Modal open={arTransferOpen} onClose={() => setArTransferOpen(false)} title={t('folios.transferToAr')}>
         <div className="space-y-4">
           <p className="text-sm text-telivity-mid-grey">
-            {t('folios.transferToArHint', { balance: Number(folio.balance ?? 0).toFixed(2) })}
+            {t('folios.transferToArHint', { balance: formatMoney(folio.balance ?? 0, folio.currencyCode) })}
           </p>
           <select
             value={arLedgerId}

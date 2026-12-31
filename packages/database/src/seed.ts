@@ -11,9 +11,15 @@
 
 import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
-import { eq } from 'drizzle-orm';
+import { eq, isNull } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
+import {
+  ROLE_DEFAULT_PERMISSIONS,
+  SYSTEM_ROLE_LABELS,
+  SYSTEM_ROLE_KEYS,
+} from '@inhotel-io/shared/permissions-catalog';
 import * as schema from './schema/index.js';
+import { postgresOptionsFromEnv } from './postgres-options.js';
 
 /**
  * Fixed publishable booking-engine key for the demo property. The raw value is
@@ -61,7 +67,7 @@ function ts(d: number, hh = 0, mm = 0): Date {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  const client = postgres(DATABASE_URL);
+  const client = postgres(DATABASE_URL, postgresOptionsFromEnv());
   const db = drizzle(client, { schema });
 
   // Idempotency check
@@ -163,44 +169,35 @@ async function main() {
 
   // -----------------------------------------------------------------------
   // 2c. RBAC — system roles, permission grants, demo users (local authz).
-  //     Permission keys MIRROR apps/api/src/modules/auth/permissions.catalog.ts
-  //     (the API is the source of truth; kept in sync intentionally).
+  //     Grants come from ROLE_DEFAULT_PERMISSIONS in @inhotel-io/shared
+  //     (same catalog the API guards read) so seed cannot drift.
   // -----------------------------------------------------------------------
-  const ALL_PERMS = [
-    'dashboard.view', 'frontdesk.access', 'reservations.read', 'reservations.write',
-    'guests.read', 'guests.write', 'rooms.read', 'rooms.write', 'media.manage',
-    'housekeeping.read', 'housekeeping.manage', 'ops.read', 'ops.manage',
-    'folios.read', 'folios.manage',
-    'groups.read', 'groups.manage', 'cashier.access', 'houseaccounts.read', 'houseaccounts.manage',
-    'accounting.view', 'tax.manage',
-    'rateplans.read', 'rateplans.manage', 'services.read', 'services.manage', 'policies.read', 'policies.manage', 'revenue.manage', 'nightaudit.run',
-    'reports.view', 'channels.manage', 'communications.manage', 'reviews.manage',
-    'settings.manage', 'bookingengine.manage', 'admin.users.manage', 'admin.roles.manage',
-    'commercial.read',
-  ];
-  const GM_PERMS = ALL_PERMS.filter((k) => k !== 'admin.users.manage' && k !== 'admin.roles.manage');
-  const ROLE_DEFS: { key: string; name: string; perms: string[] }[] = [
-    { key: 'admin', name: 'Administrator', perms: ALL_PERMS },
-    { key: 'front_desk', name: 'Front Desk', perms: ['dashboard.view', 'frontdesk.access', 'reservations.read', 'reservations.write', 'guests.read', 'guests.write', 'rooms.read', 'media.manage', 'folios.read', 'folios.manage', 'groups.read', 'commercial.read', 'houseaccounts.read', 'houseaccounts.manage', 'rateplans.read', 'services.read', 'services.manage', 'policies.read', 'communications.manage', 'reviews.manage', 'ops.read', 'ops.manage'] },
-    { key: 'housekeeping', name: 'Housekeeping', perms: ['dashboard.view', 'rooms.read', 'housekeeping.read', 'ops.read'] },
-    { key: 'housekeeping_manager', name: 'Housekeeping Manager', perms: ['dashboard.view', 'rooms.read', 'rooms.write', 'housekeeping.read', 'housekeeping.manage', 'ops.read', 'ops.manage'] },
-    { key: 'night_auditor', name: 'Night Auditor', perms: ['dashboard.view', 'reservations.read', 'folios.read', 'nightaudit.run', 'reports.view', 'cashier.access', 'houseaccounts.read', 'accounting.view', 'commercial.read'] },
-    { key: 'readonly', name: 'Read Only', perms: ['dashboard.view', 'reservations.read', 'guests.read', 'rooms.read', 'folios.read', 'rateplans.read', 'services.read', 'policies.read', 'reports.view', 'commercial.read'] },
-    { key: 'general_manager', name: 'General Manager', perms: GM_PERMS },
-    { key: 'revenue_manager', name: 'Revenue Manager', perms: ['dashboard.view', 'reservations.read', 'guests.read', 'rooms.read', 'groups.read', 'groups.manage', 'commercial.read', 'rateplans.read', 'rateplans.manage', 'policies.read', 'policies.manage', 'revenue.manage', 'channels.manage', 'reports.view', 'communications.manage'] },
-    { key: 'accounting', name: 'Accounting', perms: ['dashboard.view', 'reservations.read', 'guests.read', 'folios.read', 'folios.manage', 'houseaccounts.read', 'houseaccounts.manage', 'cashier.access', 'accounting.view', 'tax.manage', 'nightaudit.run', 'reports.view', 'commercial.read'] },
-    { key: 'reservations', name: 'Reservations', perms: ['dashboard.view', 'frontdesk.access', 'reservations.read', 'reservations.write', 'guests.read', 'guests.write', 'rooms.read', 'media.manage', 'folios.read', 'groups.read', 'groups.manage', 'commercial.read', 'rateplans.read', 'services.read', 'services.manage', 'policies.read', 'communications.manage', 'reviews.manage'] },
-  ];
+  const ROLE_DEFS = SYSTEM_ROLE_KEYS.map((key) => ({
+    key,
+    name: SYSTEM_ROLE_LABELS[key] ?? key,
+    perms: [...(ROLE_DEFAULT_PERMISSIONS[key] ?? [])],
+  }));
 
   const roleIdByKey: Record<string, string> = {};
-  await db.insert(schema.roles).values(
-    ROLE_DEFS.map((r, i) => {
-      const id = sid('ee000001', i + 1);
-      roleIdByKey[r.key] = id;
-      // System roles are global (propertyId null) and read-only in the admin UI.
-      return { id, propertyId: null, key: r.key, name: r.name, description: `Built-in ${r.name} role`, isSystem: true };
-    }),
-  );
+  const existingSystemRoles = await db
+    .select({ id: schema.roles.id, key: schema.roles.key })
+    .from(schema.roles)
+    .where(isNull(schema.roles.propertyId));
+  for (const row of existingSystemRoles) {
+    if (!roleIdByKey[row.key]) {
+      roleIdByKey[row.key] = row.id;
+    }
+  }
+  const missingRoleRows = ROLE_DEFS.flatMap((r, i) => {
+    if (roleIdByKey[r.key]) return [];
+    const id = sid('ee000001', i + 1);
+    roleIdByKey[r.key] = id;
+    // System roles are global (propertyId null) and read-only in the admin UI.
+    return [{ id, propertyId: null, key: r.key, name: r.name, description: `Built-in ${r.name} role`, isSystem: true }];
+  });
+  if (missingRoleRows.length > 0) {
+    await db.insert(schema.roles).values(missingRoleRows);
+  }
   await db.insert(schema.rolePermissions).values(
     ROLE_DEFS.flatMap((r) =>
       r.perms.map((permissionKey) => ({ propertyId, roleId: roleIdByKey[r.key]!, permissionKey })),

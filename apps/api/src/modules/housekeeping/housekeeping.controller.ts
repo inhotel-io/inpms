@@ -12,7 +12,6 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery } from '@nestjs/swagger';
-import { Roles } from '../auth/roles.decorator';
 import { RequirePermissions } from '../auth/permissions.decorator';
 import { HousekeepingService } from './housekeeping.service';
 import { RoomService } from '../room/room.service';
@@ -21,6 +20,7 @@ import { UpdateTaskDto } from './dto/update-task.dto';
 import { ListTasksDto } from './dto/list-tasks.dto';
 import { AssignTaskDto } from './dto/assign-task.dto';
 import { AutoAssignDto } from './dto/auto-assign.dto';
+import { StartTaskDto } from './dto/start-task.dto';
 import { CompleteTaskDto } from './dto/complete-task.dto';
 import { InspectTaskDto } from './dto/inspect-task.dto';
 
@@ -36,10 +36,10 @@ export class HousekeepingController {
   @RequirePermissions('housekeeping.read')
   @ApiOperation({ summary: 'Get housekeeping dashboard' })
   @ApiQuery({ name: 'propertyId', type: String })
-  @ApiQuery({ name: 'serviceDate', type: String })
+  @ApiQuery({ name: 'serviceDate', type: String, required: false, description: 'Service date (YYYY-MM-DD); defaults to today in property timezone' })
   getDashboard(
     @Query('propertyId', ParseUUIDPipe) propertyId: string,
-    @Query('serviceDate') serviceDate: string,
+    @Query('serviceDate') serviceDate?: string,
   ) {
     return this.housekeepingService.getDashboard(propertyId, serviceDate);
   }
@@ -59,18 +59,17 @@ export class HousekeepingController {
   @RequirePermissions('housekeeping.read')
   @ApiOperation({ summary: 'Get housekeeping analytics' })
   @ApiQuery({ name: 'propertyId', type: String })
-  @ApiQuery({ name: 'startDate', type: String })
-  @ApiQuery({ name: 'endDate', type: String })
+  @ApiQuery({ name: 'startDate', type: String, required: false, description: 'Period start (YYYY-MM-DD); defaults to 30 days before endDate' })
+  @ApiQuery({ name: 'endDate', type: String, required: false, description: 'Period end (YYYY-MM-DD); defaults to today in property timezone' })
   getAnalytics(
     @Query('propertyId', ParseUUIDPipe) propertyId: string,
-    @Query('startDate') startDate: string,
-    @Query('endDate') endDate: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
   ) {
     return this.housekeepingService.getAnalytics(propertyId, startDate, endDate);
   }
 
   @Post('/generate-stayover-tasks')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Generate stayover tasks for occupied rooms' })
   generateStayoverTasks(
@@ -79,8 +78,16 @@ export class HousekeepingController {
     return this.housekeepingService.generateStayoverTasks(body.propertyId, body.serviceDate);
   }
 
+  @Post('/generate-dirty-room-tasks')
+  @RequirePermissions('housekeeping.manage')
+  @ApiOperation({ summary: 'Generate checkout tasks for vacant dirty rooms' })
+  generateDirtyRoomTasks(
+    @Body() body: { propertyId: string; serviceDate: string },
+  ) {
+    return this.housekeepingService.generateDirtyRoomTasks(body.propertyId, body.serviceDate);
+  }
+
   @Post('/auto-assign')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Auto-assign pending tasks to housekeepers' })
   autoAssign(@Body() dto: AutoAssignDto) {
@@ -88,7 +95,6 @@ export class HousekeepingController {
   }
 
   @Post('/tasks')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Create housekeeping task' })
   @HttpCode(HttpStatus.CREATED)
@@ -118,7 +124,6 @@ export class HousekeepingController {
   }
 
   @Patch('/tasks/:id/assign')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Assign task to housekeeper' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -131,19 +136,18 @@ export class HousekeepingController {
   }
 
   @Patch('/tasks/:id/start')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Start assigned task' })
   @ApiQuery({ name: 'propertyId', type: String })
   startTask(
     @Param('id', ParseUUIDPipe) id: string,
     @Query('propertyId', ParseUUIDPipe) propertyId: string,
+    @Body() dto?: StartTaskDto,
   ) {
-    return this.housekeepingService.startTask(id, propertyId);
+    return this.housekeepingService.startTask(id, propertyId, dto);
   }
 
   @Patch('/tasks/:id/unassign')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Unassign task' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -155,7 +159,6 @@ export class HousekeepingController {
   }
 
   @Patch('/tasks/:id/complete')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Complete housekeeping task' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -168,7 +171,6 @@ export class HousekeepingController {
   }
 
   @Patch('/tasks/:id/inspect')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Inspect completed task' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -181,7 +183,6 @@ export class HousekeepingController {
   }
 
   @Patch('/tasks/:id/skip')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Skip housekeeping task' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -194,7 +195,6 @@ export class HousekeepingController {
   }
 
   @Patch('/tasks/:id')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Update housekeeping task' })
   @ApiQuery({ name: 'propertyId', type: String })
@@ -207,7 +207,6 @@ export class HousekeepingController {
   }
 
   @Delete('/tasks/:id')
-  @Roles('admin', 'general_manager', 'housekeeping', 'housekeeping_manager')
   @RequirePermissions('housekeeping.manage')
   @ApiOperation({ summary: 'Delete housekeeping task' })
   @ApiQuery({ name: 'propertyId', type: String })

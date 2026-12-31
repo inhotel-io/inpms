@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import {
   Injectable,
   Inject,
@@ -13,7 +14,7 @@ import {
   rooms,
   roomTypes,
   ratePlans,
-} from '@telivityhaip/database';
+} from '@inhotel-io/database';
 import { DRIZZLE } from '../../database/database.module';
 import { WebhookService } from '../webhook/webhook.service';
 import { RoomStatusService } from '../room/room-status.service';
@@ -116,7 +117,9 @@ export class ReservationPartyService {
     await this.assertNotOnSibling(reservation.bookingId, propertyId, dto.guestId);
 
     const occupants = await this.loadOccupants(reservationId, propertyId);
-    await this.assertWithinMaxOccupancy(reservation.roomTypeId, propertyId, occupants.length + 1);
+    if (!dto.overrideMaxOccupancy) {
+      await this.assertWithinMaxOccupancy(reservation.roomTypeId, propertyId, occupants.length + 1);
+    }
 
     const [row] = await this.db
       .insert(reservationGuests)
@@ -215,6 +218,9 @@ export class ReservationPartyService {
 
     await this.assertSamePropertyFk(roomTypes, dto.roomTypeId, propertyId, 'room type');
     await this.assertSamePropertyFk(ratePlans, dto.ratePlanId, propertyId, 'rate plan');
+    if (!dto.overrideMaxOccupancy) {
+      await this.assertWithinMaxOccupancy(dto.roomTypeId, propertyId, moving.length);
+    }
     await this.ratePlanService.assertSellable(
       propertyId,
       dto.ratePlanId,
@@ -403,11 +409,13 @@ export class ReservationPartyService {
     if (targetOccupants.some((o) => o.guestId === guestId)) {
       throw new ConflictException('Guest is already on the target reservation');
     }
-    await this.assertWithinMaxOccupancy(
-      target.roomTypeId,
-      propertyId,
-      targetOccupants.length + 1,
-    );
+    if (!dto.overrideMaxOccupancy) {
+      await this.assertWithinMaxOccupancy(
+        target.roomTypeId,
+        propertyId,
+        targetOccupants.length + 1,
+      );
+    }
 
     const makePrimary = dto.makePrimary === true || targetOccupants.length === 0;
 

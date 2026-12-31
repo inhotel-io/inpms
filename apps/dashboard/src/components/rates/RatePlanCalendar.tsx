@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { formatMoney } from '../../lib/money';
 import { useQuery } from '@tanstack/react-query';
 import { addDays, format } from 'date-fns';
 import { api } from '../../lib/api';
@@ -47,6 +48,7 @@ function buildCalendarDays(
   dates: string[],
   baseRate: number,
   restrictions: RateRestriction[],
+  t?: (key: string, opts?: Record<string, unknown>) => string,
 ): CalendarDay[] {
   return dates.map((date) => {
     const matching = restrictions.filter((r) => restrictionCovers(r, date));
@@ -61,11 +63,11 @@ function buildCalendarDays(
 
     const badges: string[] = [];
     for (const r of matching) {
-      if (r.isClosed) badges.push('Closed');
-      if (r.closedToArrival) badges.push('CTA');
-      if (r.closedToDeparture) badges.push('CTD');
-      if (r.minLos) badges.push(`MinLOS ${r.minLos}`);
-      if (r.maxLos) badges.push(`MaxLOS ${r.maxLos}`);
+      if (r.isClosed) badges.push(t ? t('ratePlans.badges.closed') : 'Closed');
+      if (r.closedToArrival) badges.push(t ? t('ratePlans.badges.cta') : 'CTA');
+      if (r.closedToDeparture) badges.push(t ? t('ratePlans.badges.ctd') : 'CTD');
+      if (r.minLos) badges.push(`${t ? t('ratePlans.minLosShort') : 'MinLOS'} ${r.minLos}`);
+      if (r.maxLos) badges.push(`${t ? t('ratePlans.maxLosShort') : 'MaxLOS'} ${r.maxLos}`);
     }
 
     return {
@@ -117,8 +119,8 @@ export default function RatePlanCalendar({ ratePlanId, propertyId, baseAmount }:
 
   const days = useMemo(() => {
     if (!startDate || !endDate || startDate > endDate) return [];
-    return buildCalendarDays(eachDateInclusive(startDate, endDate), chainBaseRate, restrictions);
-  }, [startDate, endDate, chainBaseRate, restrictions]);
+    return buildCalendarDays(eachDateInclusive(startDate, endDate), chainBaseRate, restrictions, t);
+  }, [startDate, endDate, chainBaseRate, restrictions, t]);
 
   const loading = restrictionsLoading || effectiveLoading;
 
@@ -165,8 +167,8 @@ export default function RatePlanCalendar({ ratePlanId, propertyId, baseAmount }:
               {days.map((day, i) => (
                 <tr key={day.date} className={`border-b border-gray-50 ${i % 2 === 1 ? 'bg-gray-50/50' : ''}`}>
                   <td className="px-3 py-2 text-sm text-telivity-slate">{day.date}</td>
-                  <td className="px-3 py-2 text-sm text-right text-telivity-mid-grey">${day.baseRate.toFixed(2)}</td>
-                  <td className="px-3 py-2 text-sm text-right font-medium text-telivity-navy">${day.effectiveRate.toFixed(2)}</td>
+                  <td className="px-3 py-2 text-sm text-right text-telivity-mid-grey">{formatMoney(day.baseRate)}</td>
+                  <td className="px-3 py-2 text-sm text-right font-medium text-telivity-navy">{formatMoney(day.effectiveRate)}</td>
                   <td className="px-3 py-2">
                     <div className="flex flex-wrap gap-1">
                       {day.badges.length === 0 ? (

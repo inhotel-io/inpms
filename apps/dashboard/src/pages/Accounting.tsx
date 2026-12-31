@@ -4,9 +4,10 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Calculator, Plus, Download, BarChart3, Pencil, Archive } from 'lucide-react';
 import { format } from 'date-fns';
 import { api } from '../lib/api';
-import { moneyString, requirePropertyId } from '../lib/api-helpers';
+import { moneyString, requirePropertyId, requireCurrency } from '../lib/api-helpers';
 import { useProperty } from '../context/PropertyContext';
 import Modal from '../components/ui/Modal';
+import { formatMoney } from '../lib/money';
 import { useTranslation } from 'react-i18next';
 
 interface Deposit {
@@ -64,7 +65,7 @@ const AGING_LABELS: Record<keyof AgingBuckets, string> = {
 
 function AccountingHome() {
   const { t } = useTranslation();
-  const { propertyId } = useProperty();
+  const { propertyId, currencyCode } = useProperty();
   const queryClient = useQueryClient();
   const today = format(new Date(), 'yyyy-MM-dd');
   const [depositOpen, setDepositOpen] = useState(false);
@@ -146,10 +147,11 @@ function AccountingHome() {
   const recordDeposit = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
       return api.post('/v1/deposits', {
         propertyId,
         amount: moneyString(depositAmount),
-        currencyCode: 'USD',
+        currencyCode,
       });
     },
     onSuccess: () => {
@@ -211,11 +213,12 @@ function AccountingHome() {
   const createLedger = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
+      requireCurrency(currencyCode);
       return api.post('/v1/ar/ledgers', {
         propertyId,
         name: ledgerName,
         paymentTermsDays: ledgerTerms || undefined,
-        currencyCode: 'USD',
+        currencyCode,
       });
     },
     onSuccess: () => {
@@ -276,10 +279,11 @@ function AccountingHome() {
   const recordArPayment = useMutation({
     mutationFn: () => {
       requirePropertyId(propertyId);
+      requireCurrency(selectedLedger?.currencyCode ?? null);
       return api.post(`/v1/ar/ledgers/${selectedLedger!.id}/payments`, {
         propertyId,
         amount: moneyString(arPaymentAmount),
-        currencyCode: selectedLedger?.currencyCode ?? 'USD',
+        currencyCode: selectedLedger?.currencyCode,
       });
     },
     onSuccess: () => {
@@ -340,12 +344,12 @@ function AccountingHome() {
         {(Object.keys(AGING_LABELS) as (keyof AgingBuckets)[]).map((key) => (
           <div key={key} className="flex justify-between border-b border-gray-50 py-1">
             <span>{AGING_LABELS[key]}</span>
-            <span className="font-medium">${Number(report.buckets[key] ?? 0).toFixed(2)}</span>
+            <span className="font-medium">{formatMoney(report.buckets[key] ?? 0, currencyCode)}</span>
           </div>
         ))}
         <div className="flex justify-between pt-2 font-semibold">
           <span>{t('accounting.total')}</span>
-          <span>${Number(report.total ?? 0).toFixed(2)}</span>
+          <span>{formatMoney(report.total ?? 0, currencyCode)}</span>
         </div>
       </div>
     ) : (
@@ -396,7 +400,7 @@ function AccountingHome() {
           <ul className="space-y-2 text-sm">
             {deposits.slice(0, 8).map((d) => (
               <li key={d.id} className="flex justify-between items-center border-b border-gray-50 py-1">
-                <span>${Number(d.amount).toFixed(2)}</span>
+                <span>{formatMoney(d.amount, currencyCode)}</span>
                 <span className="text-telivity-mid-grey">{d.status}</span>
                 {d.status === 'held' && (
                   <button
@@ -492,7 +496,7 @@ function AccountingHome() {
                     <span className="ml-2 text-xs text-telivity-mid-grey">({t('accounting.closed')})</span>
                   )}
                 </span>
-                <span className="font-medium shrink-0">${Number(l.balance ?? 0).toFixed(2)}</span>
+                <span className="font-medium shrink-0">{formatMoney(l.balance ?? 0, currencyCode)}</span>
                 <div className="flex flex-wrap gap-2 justify-end">
                   <button onClick={() => { setSelectedLedger(l); setArActionOpen('payment'); }} className="text-xs text-telivity-teal hover:underline">{t('accounting.payment')}</button>
                   <button onClick={async () => { setSelectedLedger(l); setArActionOpen('aging'); await refetchAging(); }} className="text-xs text-telivity-teal hover:underline">{t('accounting.aging')}</button>
@@ -596,7 +600,7 @@ function AccountingHome() {
               <option value="">{t('accounting.selectTransaction')}</option>
               {reversible.map((tx) => (
                 <option key={tx.id} value={tx.id}>
-                  ${Number(tx.amount).toFixed(2)} · {tx.createdAt?.split('T')[0] ?? tx.id.slice(0, 8)}
+                  {formatMoney(tx.amount, currencyCode)} · {tx.createdAt?.split('T')[0] ?? tx.id.slice(0, 8)}
                 </option>
               ))}
             </select>

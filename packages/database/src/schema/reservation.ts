@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, timestamp, jsonb, integer, date, pgEnum, numeric, boolean } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, timestamp, jsonb, integer, date, pgEnum, numeric, boolean, uniqueIndex } from 'drizzle-orm/pg-core';
 import { properties } from './property.js';
 import { rooms } from './room.js';
 import { roomTypes } from './room.js';
@@ -35,6 +35,66 @@ export const bookingSourceEnum = pgEnum('booking_source', [
   'group',          // Group/block booking
   'corporate',      // Corporate portal
 ]);
+
+export interface AcceptedPricingNight {
+  date: string;
+  roomAmount: string;
+  taxAmount: string;
+}
+
+export interface AcceptedPricingServiceNight {
+  date: string;
+  amount: string;
+  taxAmount: string;
+}
+
+export interface AcceptedPricingService {
+  serviceId: string;
+  code: string;
+  name: string;
+  postingRule: string;
+  chargeType: string;
+  currencyCode: string;
+  unitPrice: string;
+  quantity: number;
+  lineTotal: string;
+  taxTotal: string;
+  lineItems: AcceptedPricingServiceNight[];
+}
+
+/** Immutable operational tariff chosen when staff accepts a Booking Request. */
+export interface AcceptedPricingSnapshot {
+  version: 1;
+  source: 'submitted' | 'current' | 'custom' | 'prior';
+  currencyCode: string;
+  grandTotal: string;
+  roomTotal: string;
+  taxTotal: string;
+  nights: AcceptedPricingNight[];
+  services: AcceptedPricingService[];
+  servicesTotal: string;
+  servicesTaxTotal: string;
+  customReason: string | null;
+  adjustment: null | {
+    amount: string;
+    reason: string;
+    serviceDate: string;
+  };
+}
+
+export type CardGuaranteeStatus = 'valid' | 'missing' | 'expired' | 'declined';
+
+/** Non-sensitive card-guarantee summary on a reservation (never raw PAN or CVV). */
+export interface CardGuaranteeInfo {
+  status: CardGuaranteeStatus;
+  cardBrand?: string | null;
+  last4?: string | null;
+  expMonth?: number | null;
+  expYear?: number | null;
+  holderName?: string | null;
+  verifiedAt?: string | null;
+  reason?: string | null;
+}
 
 /**
  * Bookings — container for one or more reservations; identifies the booker.
@@ -92,6 +152,7 @@ export const reservations = pgTable('reservations', {
   ratePlanId: uuid('rate_plan_id').notNull().references(() => ratePlans.id),
   totalAmount: numeric('total_amount', { precision: 12, scale: 2 }).notNull(),
   currencyCode: varchar('currency_code', { length: 3 }).notNull(),
+  acceptedPricingSnapshot: jsonb('accepted_pricing_snapshot').$type<AcceptedPricingSnapshot>(),
 
   // Occupancy
   adults: integer('adults').notNull().default(1),
@@ -100,6 +161,9 @@ export const reservations = pgTable('reservations', {
   // Special requests & preferences
   specialRequests: text('special_requests'),
   preferences: jsonb('preferences').$type<Record<string, string>>(),
+
+  // Non-sensitive card-guarantee summary (never raw PAN or CVV)
+  cardGuarantee: jsonb('card_guarantee').$type<CardGuaranteeInfo>(),
 
   // Check-in/out tracking
   checkedInAt: timestamp('checked_in_at', { withTimezone: true }),
@@ -131,12 +195,18 @@ export const reservations = pgTable('reservations', {
   // Registration card acknowledgment
   registrationSignedAt: timestamp('registration_signed_at', { withTimezone: true }),
 
+  /** Set when the guest completed self check-in on their phone (null for desk-only). */
+  onlineCheckInCompletedAt: timestamp('online_check_in_completed_at', { withTimezone: true }),
+
   /** When true, room moves are blocked unless explicitly overridden. */
   doNotMove: boolean('do_not_move').notNull().default(false),
 
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => ({
+  propertyIdUnique: uniqueIndex('reservations_property_id_unique')
+    .on(table.propertyId, table.id),
+}));
 
 /**
  * Named occupants on a reservation (one physical room).

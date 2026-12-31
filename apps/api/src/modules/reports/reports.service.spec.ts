@@ -89,7 +89,7 @@ describe('ReportsService', () => {
         { type: 'food_beverage', total: '500.00' },
       ],
       // adjustments (reversals)
-      [{ total: '50.00' }],
+      [{ total: '-50.00' }],
       // payments by method
       [
         { method: 'credit_card', total: '3500.00' },
@@ -111,6 +111,29 @@ describe('ReportsService', () => {
     expect(result.revenue.total).toBe(3800);
     expect(result.adjustments).toBe(50);
     expect(result.netRevenue).toBe(3750);
+  });
+
+  it('nets a fully reversed signed accepted-pricing group to zero revenue', async () => {
+    const db = createMockDb([
+      // Original 100 plus a -20 amendment correction remain immutable revenue.
+      [{ type: 'room', total: '80.00' }],
+      // Drizzle returns the signed sum: -100 plus +20.
+      [{ total: '-80.00' }],
+      [],
+    ]);
+    const module = await Test.createTestingModule({
+      providers: [
+        ReportsService,
+        { provide: DRIZZLE, useValue: db },
+      ],
+    }).compile();
+
+    const result = await module.get(ReportsService)
+      .getDailyRevenue('prop-001', '2026-04-06');
+
+    expect(result.revenue.room).toBe(80);
+    expect(result.adjustments).toBe(80);
+    expect(result.netRevenue).toBe(0);
   });
 
   it('should sum payments by method', async () => {
@@ -151,6 +174,8 @@ describe('ReportsService', () => {
         { status: 'out_of_order', count: 5 },
         { status: 'out_of_service', count: 5 },
       ],
+      // occupied stay-window count (departure exclusive)
+      [{ count: 60 }],
       // arrivals
       [{ count: 8 }],
       // departures
@@ -191,6 +216,7 @@ describe('ReportsService', () => {
         { status: 'out_of_order', count: 10 },
         { status: 'out_of_service', count: 5 },
       ],
+      [{ count: 20 }], // occupied stay-window
       [{ count: 0 }], [{ count: 0 }], [{ count: 0 }], [{ count: 0 }], [{ count: 0 }],
     ]);
     const module = await Test.createTestingModule({
@@ -205,6 +231,36 @@ describe('ReportsService', () => {
     expect(result.availableRooms).toBe(35); // 50 - 10 - 5
     // 20 / 35 = 0.5714
     expect(result.occupancyRate).toBeCloseTo(0.5714, 3);
+  });
+
+  it('should ignore sticky room.status when stay window has no guests', async () => {
+    const db = createMockDb([
+      [{ totalRooms: 10 }],
+      [
+        { status: 'occupied', count: 7 },
+        { status: 'out_of_order', count: 1 },
+        { status: 'vacant_clean', count: 2 },
+      ],
+      [{ count: 0 }], // stay-window occupied = 0 (stale stayovers past departure)
+      [{ count: 0 }],
+      [{ count: 0 }],
+      [{ count: 0 }],
+      [{ count: 0 }],
+      [{ count: 0 }],
+    ]);
+    const module = await Test.createTestingModule({
+      providers: [
+        ReportsService,
+        { provide: DRIZZLE, useValue: db },
+      ],
+    }).compile();
+    service = module.get(ReportsService);
+
+    const result = await service.getOccupancy('prop-001', '2026-08-20');
+    expect(result.occupiedRooms).toBe(0);
+    expect(result.availableRooms).toBe(9);
+    expect(result.occupancyRate).toBe(0);
+    expect(result.stayovers).toBe(0);
   });
 
   // --- Financial Summary ---

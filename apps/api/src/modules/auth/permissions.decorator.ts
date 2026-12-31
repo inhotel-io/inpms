@@ -1,17 +1,3 @@
-import { SetMetadata } from '@nestjs/common';
-
-export const PERMISSIONS_KEY = 'permissions';
-
-/**
- * Require one or more permission keys (from permissions.catalog.ts) on an
- * endpoint. Enforced by PermissionsGuard. ALL listed keys are required.
- *
- * When AUTH_ENABLED=false the guard is bypassed (the demo grants everything).
- *
- * @example
- * @RequirePermissions('admin.users.manage')
- * @Post('users')
- * create() { ... }
- */
-export const RequirePermissions = (...permissions: string[]) =>
-  SetMetadata(PERMISSIONS_KEY, permissions);
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
+/** Canonical definition lives in @inhotel-io/shared (used by @inhotel-io/booking-requests too). */
+export { RequirePermissions, PERMISSIONS_KEY } from '@inhotel-io/shared';

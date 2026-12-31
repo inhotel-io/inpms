@@ -12,9 +12,10 @@ const expectedPackages = {
   'apps/api/package.json': '@inhotel-io/api',
   'apps/booking/package.json': '@inhotel-io/booking',
   'apps/dashboard/package.json': '@inhotel-io/dashboard',
+  'ops/harden/cli/package.json': '@inhotel-io/harden-cli',
+  'packages/booking-requests/package.json': '@inhotel-io/booking-requests',
   'packages/database/package.json': '@inhotel-io/database',
   'packages/shared/package.json': '@inhotel-io/shared',
-  'tools/haip-connect-gpt/package.json': '@inhotel-io/connect-gpt',
   'tools/mock-bookingcom/package.json': '@inhotel-io/mock-bookingcom',
   'tools/mock-derbysoft/package.json': '@inhotel-io/mock-derbysoft',
   'tools/mock-siteminder/package.json': '@inhotel-io/mock-siteminder',
@@ -33,8 +34,6 @@ const userFacingFiles = [
   'apps/booking/README.md',
   'apps/dashboard/index.html',
   'apps/dashboard/public/booking-preview.html',
-  'tools/haip-connect-gpt/README.md',
-  'tools/haip-connect-gpt/CHATGPT-GPT.md',
   'prompts/FIRST_SESSION_BOOTSTRAP.md',
 ];
 

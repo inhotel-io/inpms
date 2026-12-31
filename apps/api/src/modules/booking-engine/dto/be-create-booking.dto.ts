@@ -1,5 +1,6 @@
 import {
   IsArray,
+  ArrayUnique,
   IsDateString,
   IsEmail,
   IsInt,
@@ -94,9 +95,19 @@ export class BeCreateBookingDto {
   @MaxLength(20)
   cardBrand?: string;
 
+  @ApiPropertyOptional({
+    description:
+      'Exact embedding page URL for hosted checkout; origin must be configured in BOOKING_RETURN_ORIGINS',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  returnUrl?: string;
+
   @ApiPropertyOptional({ type: [String] })
   @IsOptional()
   @IsArray()
+  @ArrayUnique()
   @IsUUID('4', { each: true })
   serviceIds?: string[];
 }

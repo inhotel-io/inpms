@@ -1,18 +1,20 @@
 import { Fragment, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ConciergeBell, LogIn, Users, LogOut, UserPlus, UsersRound, ArrowRightLeft, StickyNote, UserRound } from 'lucide-react';
+import { ConciergeBell, LogIn, Users, LogOut, UserPlus, UsersRound, ArrowRightLeft, StickyNote, UserRound, Plus, X, MoreVertical, FileText } from 'lucide-react';
 import { addDays, differenceInCalendarDays, format, parseISO } from 'date-fns';
 import { api } from '../lib/api';
-import { moneyString, requirePropertyId } from '../lib/api-helpers';
+import { moneyString, requirePropertyId, requireCurrency } from '../lib/api-helpers';
 import { useProperty } from '../context/PropertyContext';
 import StatusBadge from '../components/ui/StatusBadge';
 import Modal from '../components/ui/Modal';
 import FindGuest from '../components/guests/FindGuest';
 import IdSwipeCapture from '../components/guests/IdSwipeCapture';
 import GuestDetailsModal from '../components/front-desk/GuestDetailsModal';
+import { ContextMenu, QuickActionButton, type ActionMenuItem, type ContextMenuPosition } from '../components/ui/ContextMenu';
 import type { ParsedIdDocument } from '../lib/id-document-swipe';
 import type { Guest } from '../types/guest';
+import { formatMoney } from '../lib/money';
 
 type Tab = 'arrivals' | 'in-house' | 'departures';
 
@@ -103,6 +105,9 @@ interface WalkInExtraRoom {
   roomTypeId: string;
   ratePlanId: string;
   roomId: string;
+  additionalGuests: Guest[];
+  /** Staff override to exceed the room type's configured maxOccupancy. */
+  overrideOccupancy: boolean;
 }
 
 function emptyWalkInExtraRoom(defaults?: {
@@ -115,12 +120,32 @@ function emptyWalkInExtraRoom(defaults?: {
     roomTypeId: defaults?.roomTypeId ?? '',
     ratePlanId: defaults?.ratePlanId ?? '',
     roomId: '',
+    additionalGuests: [],
+    overrideOccupancy: false,
   };
+}
+
+function isRatePlanSelectable(
+  p: any,
+  roomTypeId?: string,
+  arrivalDate?: string,
+  departureDate?: string,
+  nights?: number,
+): boolean {
+  if (!p || p.isActive === false) return false;
+  if (roomTypeId && p.roomTypeId !== roomTypeId) return false;
+  if (arrivalDate && p.validFrom && arrivalDate < p.validFrom) return false;
+  if (arrivalDate && p.validTo && arrivalDate > p.validTo) return false;
+  if (nights !== undefined && Number.isFinite(nights) && nights > 0) {
+    if (p.minLos != null && p.minLos > 0 && nights < p.minLos) return false;
+    if (p.maxLos != null && p.maxLos > 0 && nights > p.maxLos) return false;
+  }
+  return true;
 }
 
 export default function FrontDesk() {
   const { t } = useTranslation();
-  const { propertyId } = useProperty();
+  const { propertyId, currencyCode } = useProperty();
   const queryClient = useQueryClient();
   const today = format(new Date(), 'yyyy-MM-dd');
   const tomorrow = format(addDays(new Date(), 1), 'yyyy-MM-dd');
@@ -167,8 +192,20 @@ export default function FrontDesk() {
   const [wiRoomTypeId, setWiRoomTypeId] = useState('');
   const [wiRatePlanId, setWiRatePlanId] = useState('');
   const [wiRoomId, setWiRoomId] = useState('');
+  const [wiAdditionalGuests, setWiAdditionalGuests] = useState<Guest[]>([]);
+  const [wiOverrideOccupancy, setWiOverrideOccupancy] = useState(false);
   const [wiExtraRooms, setWiExtraRooms] = useState<WalkInExtraRoom[]>([]);
   const [wiError, setWiError] = useState('');
+
+  // Every guest already picked anywhere in the walk-in party, so pickers can't select the same person twice.
+  const wiSelectedGuestIds = useMemo(
+    () => [
+      wiGuest?.id,
+      ...wiAdditionalGuests.map((g) => g.id),
+      ...wiExtraRooms.flatMap((extra) => [extra.guest?.id, ...extra.additionalGuests.map((g) => g.id)]),
+    ].filter((id): id is string => !!id),
+    [wiGuest, wiAdditionalGuests, wiExtraRooms],
+  );
 
   const wiNights = useMemo(() => {
     try {
@@ -267,7 +304,7 @@ export default function FrontDesk() {
 
   const { data: roomTypes } = useQuery({
     queryKey: ['room-types', propertyId],
-    queryFn: () => api.get('/v1/room-types', { params: { propertyId } }).then((r) => r.data),
+    queryFn: () => api.get('/v1/rooms/types', { params: { propertyId } }).then((r) => r.data),
     enabled: !!propertyId && walkInOpen,
   });
 
@@ -422,8 +459,39 @@ export default function FrontDesk() {
       if (new Set(allRoomIds).size !== allRoomIds.length) {
         throw new Error(t('frontDesk.walkInDistinctRooms'));
       }
+
+      const primaryAdditionalIds = wiAdditionalGuests.map((g) => g.id);
+      const extraAdditionalIds = wiExtraRooms.map((extra) =>
+        extra.additionalGuests.map((g) => g.id),
+      );
+
+      // Every named occupant must be a distinct guest, across all rooms.
+      const allGuestIds = [
+        wiGuest.id,
+        ...primaryAdditionalIds,
+        ...wiExtraRooms.flatMap((extra, i) => [extra.guest!.id, ...extraAdditionalIds[i]]),
+      ];
+      if (new Set(allGuestIds).size !== allGuestIds.length) {
+        throw new Error(t('frontDesk.walkInDuplicateGuest'));
+      }
+
+      // Exceeding a room type's configured maxOccupancy requires an explicit
+      // staff override (e.g. extra bed/crib for a family) rather than a hard block.
+      const primaryMax = maxOccupancyFor(wiRoomTypeId);
+      if (primaryMax != null && 1 + primaryAdditionalIds.length > primaryMax && !wiOverrideOccupancy) {
+        throw new Error(t('frontDesk.walkInOccupancyExceeded', { room: 1, count: primaryMax }));
+      }
+      for (let i = 0; i < wiExtraRooms.length; i++) {
+        const extra = wiExtraRooms[i];
+        const max = maxOccupancyFor(extra.roomTypeId);
+        if (max != null && 1 + extraAdditionalIds[i].length > max && !extra.overrideOccupancy) {
+          throw new Error(t('frontDesk.walkInOccupancyExceeded', { room: i + 2, count: max }));
+        }
+      }
+
       const plans: any[] = Array.isArray(ratePlans) ? ratePlans : ratePlans?.data ?? [];
       const plan = plans.find((p) => p.id === wiRatePlanId);
+      requireCurrency(plan?.currencyCode ?? null);
       const nightly = Number(plan?.baseAmount ?? 0);
       const guestId = wiGuest.id;
       const resCreate = await api.post(
@@ -435,10 +503,10 @@ export default function FrontDesk() {
           ratePlanId: wiRatePlanId,
           arrivalDate: wiArrivalDate,
           departureDate: wiDepartureDate,
-          adults: 1,
+          adults: 1 + primaryAdditionalIds.length,
           source: 'walk_in',
           totalAmount: moneyString(nightly * wiNights),
-          currencyCode: plan?.currencyCode ?? 'USD',
+          currencyCode: plan?.currencyCode,
         },
         { skipErrorToast: true },
       );
@@ -459,24 +527,43 @@ export default function FrontDesk() {
         { params: { propertyId }, skipErrorToast: true },
       );
 
-      for (const extra of wiExtraRooms) {
-        const planExtra = plans.find((p) => p.id === extra.ratePlanId);
-        const nightlyExtra = Number(planExtra?.baseAmount ?? 0);
+      for (const additionalGuestId of primaryAdditionalIds) {
         await api.post(
           `/v1/reservations/${reservationId}/guests`,
-          { guestId: extra.guest!.id },
+          { guestId: additionalGuestId, overrideMaxOccupancy: wiOverrideOccupancy },
           { params: { propertyId }, skipErrorToast: true },
         );
+      }
+
+      for (let i = 0; i < wiExtraRooms.length; i++) {
+        const extra = wiExtraRooms[i];
+        const planExtra = plans.find((p) => p.id === extra.ratePlanId);
+        requireCurrency(planExtra?.currencyCode ?? null);
+        const nightlyExtra = Number(planExtra?.baseAmount ?? 0);
+        const extraGuestIds = [extra.guest!.id, ...extraAdditionalIds[i]];
+        // Occupants must be attached to the source (primary) reservation before they
+        // can be moved together onto the new sibling room via split. This is a transient
+        // attach against the primary room's type/cap, not the final layout, so it must
+        // always bypass the primary's max-occupancy check — extra.overrideOccupancy only
+        // reflects the staff's intent for the destination room and must not gate this step.
+        for (const guestId of extraGuestIds) {
+          await api.post(
+            `/v1/reservations/${reservationId}/guests`,
+            { guestId, overrideMaxOccupancy: true },
+            { params: { propertyId }, skipErrorToast: true },
+          );
+        }
         await api.post(
           `/v1/reservations/${reservationId}/split`,
           {
-            guestIds: [extra.guest!.id],
+            guestIds: extraGuestIds,
             roomTypeId: extra.roomTypeId,
             ratePlanId: extra.ratePlanId,
             totalAmount: moneyString(nightlyExtra * wiNights),
-            currencyCode: planExtra?.currencyCode ?? 'USD',
+            currencyCode: planExtra?.currencyCode,
             roomId: extra.roomId,
-            adults: 1,
+            adults: extraGuestIds.length,
+            overrideMaxOccupancy: extra.overrideOccupancy,
           },
           { params: { propertyId }, skipErrorToast: true },
         );
@@ -624,8 +711,11 @@ export default function FrontDesk() {
     setWiRoomTypeId('');
     setWiRatePlanId('');
     setWiRoomId('');
+    setWiAdditionalGuests([]);
+    setWiOverrideOccupancy(false);
     setWiExtraRooms([]);
     setWiError('');
+    walkInMutation.reset();
   }
 
   function updateExtraRoom(key: string, patch: Partial<WalkInExtraRoom>) {
@@ -671,14 +761,25 @@ export default function FrontDesk() {
   const noteList: NoteRow[] = notesData?.notes ?? notesData?.data ?? (Array.isArray(notesData) ? notesData : []);
   const activeNoteCount = notesData?.activeCount ?? noteList.filter((n) => n.isActive).length;
 
-  const rtList: any[] = Array.isArray(roomTypes) ? roomTypes : roomTypes?.data ?? [];
-  const rpList: any[] = Array.isArray(ratePlans) ? ratePlans : ratePlans?.data ?? [];
-  const filteredPlans = wiRoomTypeId
-    ? rpList.filter((p) => p.roomTypeId === wiRoomTypeId && p.isActive !== false)
-    : rpList;
-  const walkInRooms = wiRoomTypeId
-    ? roomList.filter((r) => !r.roomTypeId || r.roomTypeId === wiRoomTypeId)
-    : roomList;
+  const rtList: any[] = useMemo(() => {
+    const raw = roomTypes?.data ?? roomTypes ?? [];
+    return Array.isArray(raw) ? raw : [];
+  }, [roomTypes]);
+  const rpList: any[] = useMemo(() => {
+    const raw = ratePlans?.data ?? ratePlans ?? [];
+    return Array.isArray(raw) ? raw : [];
+  }, [ratePlans]);
+  const maxOccupancyFor = (roomTypeId: string): number | undefined =>
+    rtList.find((rt) => rt.id === roomTypeId)?.maxOccupancy ?? undefined;
+
+  const roomTypeById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const rt of rtList) {
+      map.set(rt.id, rt.name);
+    }
+    return map;
+  }, [rtList]);
+
   const takenRoomIds = (exceptKey?: string) => {
     const ids = new Set<string>();
     if (wiRoomId) ids.add(wiRoomId);
@@ -688,21 +789,282 @@ export default function FrontDesk() {
     }
     return ids;
   };
-  const roomsForExtra = (extra: WalkInExtraRoom) => {
-    const taken = takenRoomIds(extra.key);
-    return roomList.filter(
-      (r) =>
-        !taken.has(r.id) &&
-        (!extra.roomTypeId || !r.roomTypeId || r.roomTypeId === extra.roomTypeId),
+
+  const availableRoomsForPrimary = useMemo(() => {
+    const taken = takenRoomIds();
+    return roomList.filter((r) => !taken.has(r.id) || r.id === wiRoomId);
+  }, [roomList, wiRoomId, wiExtraRooms]);
+
+  const availableRoomsForExtra = (extraKey: string, currentRoomId: string) => {
+    const taken = takenRoomIds(extraKey);
+    return roomList.filter((r) => !taken.has(r.id) || r.id === currentRoomId);
+  };
+
+  const primarySelectablePlans = useMemo(() => {
+    return rpList.filter((p) =>
+      isRatePlanSelectable(p, wiRoomTypeId || undefined, wiArrivalDate, wiDepartureDate, wiNights),
+    );
+  }, [rpList, wiRoomTypeId, wiArrivalDate, wiDepartureDate, wiNights]);
+
+  const selectablePlansForRoomType = (roomTypeId: string) => {
+    return rpList.filter((p) =>
+      isRatePlanSelectable(p, roomTypeId || undefined, wiArrivalDate, wiDepartureDate, wiNights),
     );
   };
-  const plansForRoomType = (roomTypeId: string) =>
-    roomTypeId
-      ? rpList.filter((p) => p.roomTypeId === roomTypeId && p.isActive !== false)
-      : rpList;
+
+  const handleSelectPrimaryRoom = (roomId: string) => {
+    setWiRoomId(roomId);
+    setWiExtraRooms((prev) =>
+      prev.map((r) => (r.roomId === roomId ? { ...r, roomId: '' } : r)),
+    );
+    if (!roomId) return;
+
+    const room = roomList.find((r) => r.id === roomId);
+    if (room?.roomTypeId) {
+      setWiRoomTypeId(room.roomTypeId);
+      const validPlans = rpList.filter((p) =>
+        isRatePlanSelectable(p, room.roomTypeId, wiArrivalDate, wiDepartureDate, wiNights),
+      );
+      if (wiRatePlanId && !validPlans.some((p) => p.id === wiRatePlanId)) {
+        setWiRatePlanId(validPlans.length === 1 ? validPlans[0].id : '');
+      } else if (!wiRatePlanId && validPlans.length === 1) {
+        setWiRatePlanId(validPlans[0].id);
+      }
+    }
+  };
+
+  const handleSelectPrimaryRatePlan = (ratePlanId: string) => {
+    setWiRatePlanId(ratePlanId);
+    if (!ratePlanId) return;
+
+    const plan = rpList.find((p) => p.id === ratePlanId);
+    if (plan?.roomTypeId) {
+      if (wiRoomTypeId !== plan.roomTypeId) {
+        setWiRoomTypeId(plan.roomTypeId);
+      }
+      if (wiRoomId) {
+        const room = roomList.find((r) => r.id === wiRoomId);
+        if (room && room.roomTypeId && room.roomTypeId !== plan.roomTypeId) {
+          setWiRoomId('');
+        }
+      }
+    }
+  };
+
+  const handleSelectPrimaryRoomType = (roomTypeId: string) => {
+    setWiRoomTypeId(roomTypeId);
+    if (wiRoomId) {
+      const room = roomList.find((r) => r.id === wiRoomId);
+      if (room && roomTypeId && room.roomTypeId !== roomTypeId) {
+        setWiRoomId('');
+      }
+    }
+    const validPlans = rpList.filter((p) =>
+      isRatePlanSelectable(p, roomTypeId || undefined, wiArrivalDate, wiDepartureDate, wiNights),
+    );
+    if (wiRatePlanId && !validPlans.some((p) => p.id === wiRatePlanId)) {
+      setWiRatePlanId(validPlans.length === 1 ? validPlans[0].id : '');
+    } else if (!wiRatePlanId && validPlans.length === 1) {
+      setWiRatePlanId(validPlans[0].id);
+    }
+  };
+
+  const handleSelectExtraRoom = (extraKey: string, roomId: string) => {
+    const room = roomList.find((r) => r.id === roomId);
+    const extra = wiExtraRooms.find((r) => r.key === extraKey);
+    const targetRoomTypeId = room?.roomTypeId || extra?.roomTypeId || '';
+
+    const validPlans = rpList.filter((p) =>
+      isRatePlanSelectable(p, targetRoomTypeId || undefined, wiArrivalDate, wiDepartureDate, wiNights),
+    );
+
+    let newRatePlanId = extra?.ratePlanId || '';
+    if (newRatePlanId && !validPlans.some((p) => p.id === newRatePlanId)) {
+      newRatePlanId = validPlans.length === 1 ? validPlans[0].id : '';
+    } else if (!newRatePlanId && validPlans.length === 1) {
+      newRatePlanId = validPlans[0].id;
+    }
+
+    if (roomId && wiRoomId === roomId) {
+      setWiRoomId('');
+    }
+
+    updateExtraRoom(extraKey, {
+      roomId,
+      ...(room?.roomTypeId ? { roomTypeId: room.roomTypeId } : {}),
+      ratePlanId: newRatePlanId,
+    });
+  };
+
+  const handleSelectExtraRatePlan = (extraKey: string, ratePlanId: string) => {
+    const plan = rpList.find((p) => p.id === ratePlanId);
+    const extra = wiExtraRooms.find((r) => r.key === extraKey);
+    let newRoomTypeId = extra?.roomTypeId || '';
+    let newRoomId = extra?.roomId || '';
+
+    if (plan?.roomTypeId) {
+      newRoomTypeId = plan.roomTypeId;
+      if (newRoomId) {
+        const room = roomList.find((r) => r.id === newRoomId);
+        if (room && room.roomTypeId && room.roomTypeId !== plan.roomTypeId) {
+          newRoomId = '';
+        }
+      }
+    }
+
+    updateExtraRoom(extraKey, {
+      ratePlanId,
+      roomTypeId: newRoomTypeId,
+      roomId: newRoomId,
+    });
+  };
+
+  const handleSelectExtraRoomType = (extraKey: string, roomTypeId: string) => {
+    const extra = wiExtraRooms.find((r) => r.key === extraKey);
+    let newRoomId = extra?.roomId || '';
+    if (newRoomId) {
+      const room = roomList.find((r) => r.id === newRoomId);
+      if (room && roomTypeId && room.roomTypeId !== roomTypeId) {
+        newRoomId = '';
+      }
+    }
+
+    const validPlans = rpList.filter((p) =>
+      isRatePlanSelectable(p, roomTypeId || undefined, wiArrivalDate, wiDepartureDate, wiNights),
+    );
+
+    let newRatePlanId = extra?.ratePlanId || '';
+    if (newRatePlanId && !validPlans.some((p) => p.id === newRatePlanId)) {
+      newRatePlanId = validPlans.length === 1 ? validPlans[0].id : '';
+    } else if (!newRatePlanId && validPlans.length === 1) {
+      newRatePlanId = validPlans[0].id;
+    }
+
+    updateExtraRoom(extraKey, {
+      roomTypeId,
+      roomId: newRoomId,
+      ratePlanId: newRatePlanId,
+    });
+  };
+
+  const validateRatesForStay = (arr: string, dep: string) => {
+    let nights = 0;
+    try {
+      nights = differenceInCalendarDays(parseISO(dep), parseISO(arr));
+    } catch {
+      /* invalid dates — keep nights at 0 */
+    }
+
+    if (wiRatePlanId && wiRoomTypeId) {
+      const plan = rpList.find((p) => p.id === wiRatePlanId);
+      if (plan && !isRatePlanSelectable(plan, wiRoomTypeId, arr, dep, nights)) {
+        const validPlans = rpList.filter((p) =>
+          isRatePlanSelectable(p, wiRoomTypeId, arr, dep, nights),
+        );
+        setWiRatePlanId(validPlans.length === 1 ? validPlans[0].id : '');
+      }
+    }
+
+    setWiExtraRooms((prev) =>
+      prev.map((extra) => {
+        if (!extra.ratePlanId || !extra.roomTypeId) return extra;
+        const plan = rpList.find((p) => p.id === extra.ratePlanId);
+        if (plan && !isRatePlanSelectable(plan, extra.roomTypeId, arr, dep, nights)) {
+          const validPlans = rpList.filter((p) =>
+            isRatePlanSelectable(p, extra.roomTypeId, arr, dep, nights),
+          );
+          return {
+            ...extra,
+            ratePlanId: validPlans.length === 1 ? validPlans[0].id : '',
+          };
+        }
+        return extra;
+      }),
+    );
+  };
 
   const currentList = tab === 'arrivals' ? arrList : tab === 'in-house' ? ihList : depList;
   const partyGroups = useMemo(() => groupByBooking(currentList), [currentList]);
+
+  const [contextMenuState, setContextMenuState] = useState<{
+    position: ContextMenuPosition | null;
+    reservation: Reservation | null;
+  }>({ position: null, reservation: null });
+
+  const buildReservationMenuItems = (r: Reservation): ActionMenuItem[] => {
+    const items: ActionMenuItem[] = [
+      {
+        id: 'view-details',
+        label: t('frontDesk.guestDetails'),
+        icon: <UserRound size={14} />,
+        onClick: () => setDetailsModal(r),
+      },
+      {
+        id: 'notes',
+        label: t('frontDesk.notes'),
+        icon: <StickyNote size={14} />,
+        onClick: () => {
+          setNotesModal(r);
+          setNoteBody('');
+        },
+      },
+    ];
+
+    if (tab === 'arrivals') {
+      items.push({
+        id: 'check-in',
+        label: t('frontDesk.checkIn'),
+        icon: <LogIn size={14} />,
+        variant: 'emphasized',
+        onClick: () => openCheckIn(r),
+      });
+    } else if (tab === 'in-house') {
+      items.push(
+        {
+          id: 'move-room',
+          label: t('frontDesk.moveRoom'),
+          icon: <ArrowRightLeft size={14} />,
+          onClick: () => {
+            setMoveModal(r);
+            setMoveRoomId('');
+            setOverrideDoNotMove(false);
+            setMoveReason('');
+          },
+        },
+        {
+          id: 'view-folio',
+          label: t('frontDesk.viewFolio'),
+          icon: <FileText size={14} />,
+          onClick: () => {
+            window.location.href = `/folios?reservationId=${r.id}`;
+          },
+        },
+      );
+    } else if (tab === 'departures') {
+      items.push(
+        {
+          id: 'check-out',
+          label: t('frontDesk.checkOut'),
+          icon: <LogOut size={14} />,
+          variant: 'emphasized',
+          onClick: () => setCheckOutModal(r),
+        },
+        {
+          id: 'express-checkout',
+          label: t('frontDesk.express'),
+          icon: <LogOut size={14} />,
+          variant: 'danger',
+          onClick: () => {
+            if (confirm(t('frontDesk.expressCheckoutConfirm'))) {
+              expressCheckoutMutation.mutate(r.id);
+            }
+          },
+        },
+      );
+    }
+
+    return items;
+  };
 
   const tabs: { key: Tab; label: string; icon: typeof LogIn; count: number }[] = [
     {
@@ -882,13 +1244,24 @@ export default function FrontDesk() {
                       </td>
                     </tr>
                   )}
-                  {group.members.map((r, i) => (
+                  {group.members.map((r, i) => {
+                    const reservationMenuItems = buildReservationMenuItems(r);
+                    return (
                     <tr
                       key={r.id}
-                      className={`border-b border-gray-50 ${i % 2 === 1 ? 'bg-gray-50/50' : ''} hover:bg-telivity-light-grey/50 transition-colors ${showPartyHeader ? 'border-l-2 border-l-telivity-teal/40' : ''}`}
+                      onClick={() => setDetailsModal(r)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setContextMenuState({
+                          position: { x: e.clientX, y: e.clientY },
+                          reservation: r,
+                        });
+                      }}
+                      className={`border-b border-gray-50 cursor-pointer ${i % 2 === 1 ? 'bg-gray-50/50' : ''} hover:bg-telivity-light-grey/50 transition-colors ${showPartyHeader ? 'border-l-2 border-l-telivity-teal/40' : ''}`}
                     >
                       {tab === 'arrivals' && (
-                        <td className="px-4 py-3">
+                        <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
                             checked={selectedForGroup.includes(r.id)}
@@ -940,11 +1313,11 @@ export default function FrontDesk() {
                       </td>
                       {(tab === 'in-house' || tab === 'departures') && (
                         <td className="px-4 py-3 text-sm text-right font-medium">
-                          ${Number(r.balance ?? 0).toFixed(2)}
+                          {formatMoney(r.balance ?? 0, currencyCode)}
                         </td>
                       )}
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex gap-2 justify-end flex-wrap">
+                      <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex gap-2 justify-end flex-wrap items-center">
                           <button
                             onClick={() => {
                               setNotesModal(r);
@@ -1015,10 +1388,15 @@ export default function FrontDesk() {
                               </button>
                             </>
                           )}
+                          <QuickActionButton
+                            items={reservationMenuItems}
+                            triggerIcon={<MoreVertical size={14} />}
+                          />
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </Fragment>
               );
             })}
@@ -1063,9 +1441,6 @@ export default function FrontDesk() {
                     </p>
                   </div>
                 </div>
-                <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-3 py-1 rounded-full text-xs font-semibold">
-                  FNRH Ativa
-                </span>
               </div>
             </div>
 
@@ -1163,14 +1538,14 @@ export default function FrontDesk() {
               <div className="border border-teal-100 rounded-xl p-4 bg-teal-50/20 space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-bold text-telivity-teal uppercase tracking-wider flex items-center gap-1.5">
-                    FNRH — Detalhes da Viagem & Procedência
+                    {t('frontDesk.fnrhStayDetails')}
                   </h3>
                   <button
                     type="button"
                     onClick={() => setShowFnrhTravel(!showFnrhTravel)}
                     className="text-xs text-telivity-teal font-semibold hover:underline"
                   >
-                    {showFnrhTravel ? 'Recolher −' : 'Expandir +'}
+                    {showFnrhTravel ? t('frontDesk.fnrhCollapse') : t('frontDesk.fnrhExpand')}
                   </button>
                 </div>
 
@@ -1249,15 +1624,17 @@ export default function FrontDesk() {
                     className="w-full border border-gray-200 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-telivity-teal focus:ring-2 focus:ring-telivity-teal/10 transition-all bg-white"
                   >
                     <option value="">{t('frontDesk.usePreAssignedRoom')}</option>
-                    {roomList.map((room) => (
-                      <option key={room.id} value={room.id}>
-                        {t('frontDesk.roomNumber', {
-                          number: room.roomNumber ?? room.number ?? room.id.slice(0, 8),
-                        })}{' '}
-                        {room.roomTypeName ? `(${room.roomTypeName})` : ''} —{' '}
-                        {formatLabel(room.status, t)}
-                      </option>
-                    ))}
+                    {roomList
+                      .filter((room) => !checkInModal.roomTypeId || !room.roomTypeId || room.roomTypeId === checkInModal.roomTypeId)
+                      .map((room) => (
+                        <option key={room.id} value={room.id}>
+                          {t('frontDesk.roomNumber', {
+                            number: room.roomNumber ?? room.number ?? room.id.slice(0, 8),
+                          })}{' '}
+                          {room.roomTypeName ? `(${room.roomTypeName})` : ''} —{' '}
+                          {formatLabel(room.status, t)}
+                        </option>
+                      ))}
                   </select>
                 </div>
 
@@ -1431,11 +1808,14 @@ export default function FrontDesk() {
                 className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-telivity-teal"
               >
                 <option value="">{t('frontDesk.selectRoom')}</option>
-                {roomList.map((room) => (
-                  <option key={room.id} value={room.id}>
-                    {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
-                  </option>
-                ))}
+                {roomList
+                  .filter((room) => room.id !== moveModal.roomId)
+                  .filter((room) => !moveModal.roomTypeId || !room.roomTypeId || room.roomTypeId === moveModal.roomTypeId)
+                  .map((room) => (
+                    <option key={room.id} value={room.id}>
+                      {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
+                    </option>
+                  ))}
               </select>
             </div>
             <div>
@@ -1490,8 +1870,8 @@ export default function FrontDesk() {
         title={t('frontDesk.walkInTitle')}
         wide
       >
-        <div className="space-y-5">
-          <div className="space-y-3">
+        <div className="space-y-4">
+          <div className="rounded-xl border border-gray-100 bg-gray-50/40 p-4 space-y-3">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-telivity-mid-grey">
               {t('frontDesk.room')} 1
             </p>
@@ -1499,6 +1879,8 @@ export default function FrontDesk() {
               label={t('reservations.guest')}
               selectedGuest={wiGuest}
               onSelectGuest={setWiGuest}
+              excludeGuestIds={wiSelectedGuestIds}
+              error={walkInMutation.isError && !wiGuest}
             />
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
@@ -1507,11 +1889,8 @@ export default function FrontDesk() {
                 </label>
                 <select
                   value={wiRoomTypeId}
-                  onChange={(e) => {
-                    setWiRoomTypeId(e.target.value);
-                    setWiRatePlanId('');
-                    setWiRoomId('');
-                  }}
+                  aria-label={t('frontDesk.roomType')}
+                  onChange={(e) => handleSelectPrimaryRoomType(e.target.value)}
                   className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm"
                 >
                   <option value="">{t('frontDesk.selectRoomType')}</option>
@@ -1528,15 +1907,43 @@ export default function FrontDesk() {
                 </label>
                 <select
                   value={wiRatePlanId}
-                  onChange={(e) => setWiRatePlanId(e.target.value)}
-                  className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm"
+                  aria-label={t('frontDesk.ratePlan')}
+                  onChange={(e) => handleSelectPrimaryRatePlan(e.target.value)}
+                  className={`w-full border rounded-lg px-3 py-2 text-sm ${
+                    walkInMutation.isError && !wiRatePlanId
+                      ? 'border-telivity-orange ring-1 ring-telivity-orange'
+                      : 'border-gray-200'
+                  }`}
                 >
                   <option value="">{t('frontDesk.selectRatePlan')}</option>
-                  {filteredPlans.map((rp) => (
-                    <option key={rp.id} value={rp.id}>
-                      {rp.name} — {moneyString(rp.baseAmount)}
-                    </option>
-                  ))}
+                  {wiRoomTypeId ? (
+                    primarySelectablePlans.map((rp) => (
+                      <option key={rp.id} value={rp.id}>
+                        {rp.name} — {moneyString(rp.baseAmount)}
+                      </option>
+                    ))
+                  ) : (
+                    <>
+                      {rtList.map((rt) => {
+                        const plans = primarySelectablePlans.filter((p) => p.roomTypeId === rt.id);
+                        if (plans.length === 0) return null;
+                        return (
+                          <optgroup key={rt.id} label={rt.name}>
+                            {plans.map((rp) => (
+                              <option key={rp.id} value={rp.id}>
+                                {rp.name} — {moneyString(rp.baseAmount)}
+                              </option>
+                            ))}
+                          </optgroup>
+                        );
+                      })}
+                      {primarySelectablePlans.filter((p) => !p.roomTypeId).map((rp) => (
+                        <option key={rp.id} value={rp.id}>
+                          {rp.name} — {moneyString(rp.baseAmount)}
+                        </option>
+                      ))}
+                    </>
+                  )}
                 </select>
               </div>
               <div>
@@ -1545,33 +1952,89 @@ export default function FrontDesk() {
                 </label>
                 <select
                   value={wiRoomId}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setWiRoomId(next);
-                    setWiExtraRooms((prev) =>
-                      prev.map((r) => (r.roomId === next ? { ...r, roomId: '' } : r)),
-                    );
-                  }}
-                  className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm"
+                  aria-label={t('frontDesk.assignRoom')}
+                  onChange={(e) => handleSelectPrimaryRoom(e.target.value)}
+                  className={`w-full border rounded-lg px-3 py-2 text-sm ${
+                    walkInMutation.isError && !wiRoomId
+                      ? 'border-telivity-orange ring-1 ring-telivity-orange'
+                      : 'border-gray-200'
+                  }`}
                 >
                   <option value="">{t('frontDesk.selectRoom')}</option>
-                  {walkInRooms
-                    .filter((room) => !takenRoomIds().has(room.id) || room.id === wiRoomId)
-                    .map((room) => (
-                      <option key={room.id} value={room.id}>
-                        {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
-                      </option>
-                    ))}
+                  {wiRoomTypeId ? (
+                    <>
+                      {availableRoomsForPrimary.filter((r) => r.roomTypeId === wiRoomTypeId).length > 0 && (
+                        <optgroup label={roomTypeById.get(wiRoomTypeId) || t('frontDesk.roomType')}>
+                          {availableRoomsForPrimary
+                            .filter((r) => r.roomTypeId === wiRoomTypeId)
+                            .map((room) => (
+                              <option key={room.id} value={room.id}>
+                                {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                      {availableRoomsForPrimary.filter((r) => r.roomTypeId !== wiRoomTypeId).length > 0 && (
+                        <optgroup label={t('frontDesk.otherAvailableRooms')}>
+                          {availableRoomsForPrimary
+                            .filter((r) => r.roomTypeId !== wiRoomTypeId)
+                            .map((room) => (
+                              <option key={room.id} value={room.id}>
+                                {room.roomNumber ?? room.number} ({roomTypeById.get(room.roomTypeId ?? '') || t('common.other')}) — {formatLabel(room.status, t)}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {rtList.map((rt) => {
+                        const rooms = availableRoomsForPrimary.filter((r) => r.roomTypeId === rt.id);
+                        if (rooms.length === 0) return null;
+                        return (
+                          <optgroup key={rt.id} label={rt.name}>
+                            {rooms.map((room) => (
+                              <option key={room.id} value={room.id}>
+                                {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
+                              </option>
+                            ))}
+                          </optgroup>
+                        );
+                      })}
+                      {availableRoomsForPrimary.filter((r) => !r.roomTypeId).length > 0 && (
+                        <optgroup label={t('common.other')}>
+                          {availableRoomsForPrimary
+                            .filter((r) => !r.roomTypeId)
+                            .map((room) => (
+                              <option key={room.id} value={room.id}>
+                                {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                    </>
+                  )}
                 </select>
               </div>
             </div>
+            <AdditionalGuestsSection
+              guests={wiAdditionalGuests}
+              max={maxOccupancyFor(wiRoomTypeId)}
+              overrideChecked={wiOverrideOccupancy}
+              onOverrideChange={setWiOverrideOccupancy}
+              onChange={setWiAdditionalGuests}
+              excludeGuestIds={wiSelectedGuestIds}
+              t={t}
+            />
           </div>
 
           {wiExtraRooms.map((extra, idx) => {
-            const plans = plansForRoomType(extra.roomTypeId);
-            const rooms = roomsForExtra(extra);
+            const plans = selectablePlansForRoomType(extra.roomTypeId);
             return (
-              <div key={extra.key} className="space-y-3 border-t border-gray-100 pt-4">
+              <div
+                key={extra.key}
+                className="rounded-xl border border-gray-100 bg-gray-50/40 p-4 space-y-3"
+              >
                 <div className="flex items-center justify-between">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-telivity-mid-grey">
                     {t('frontDesk.room')} {idx + 2}
@@ -1579,8 +2042,9 @@ export default function FrontDesk() {
                   <button
                     type="button"
                     onClick={() => removeExtraRoom(extra.key)}
-                    className="text-xs text-telivity-mid-grey hover:text-telivity-orange"
+                    className="inline-flex items-center gap-1 text-xs text-telivity-mid-grey hover:text-telivity-orange"
                   >
+                    <X size={12} />
                     {t('common.remove')}
                   </button>
                 </div>
@@ -1588,6 +2052,8 @@ export default function FrontDesk() {
                   label={t('frontDesk.partyGuest', { room: idx + 2 })}
                   selectedGuest={extra.guest}
                   onSelectGuest={(guest) => updateExtraRoom(extra.key, { guest })}
+                  excludeGuestIds={wiSelectedGuestIds}
+                  error={walkInMutation.isError && !extra.guest}
                 />
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
@@ -1596,14 +2062,13 @@ export default function FrontDesk() {
                     </label>
                     <select
                       value={extra.roomTypeId}
-                      onChange={(e) =>
-                        updateExtraRoom(extra.key, {
-                          roomTypeId: e.target.value,
-                          ratePlanId: '',
-                          roomId: '',
-                        })
-                      }
-                      className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm"
+                      aria-label={t('frontDesk.roomType')}
+                      onChange={(e) => handleSelectExtraRoomType(extra.key, e.target.value)}
+                      className={`w-full border rounded-lg px-3 py-2 text-sm ${
+                        walkInMutation.isError && !extra.roomTypeId
+                          ? 'border-telivity-orange ring-1 ring-telivity-orange'
+                          : 'border-gray-200'
+                      }`}
                     >
                       <option value="">{t('frontDesk.selectRoomType')}</option>
                       {rtList.map((rt) => (
@@ -1619,15 +2084,43 @@ export default function FrontDesk() {
                     </label>
                     <select
                       value={extra.ratePlanId}
-                      onChange={(e) => updateExtraRoom(extra.key, { ratePlanId: e.target.value })}
-                      className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm"
+                      aria-label={t('frontDesk.ratePlan')}
+                      onChange={(e) => handleSelectExtraRatePlan(extra.key, e.target.value)}
+                      className={`w-full border rounded-lg px-3 py-2 text-sm ${
+                        walkInMutation.isError && !extra.ratePlanId
+                          ? 'border-telivity-orange ring-1 ring-telivity-orange'
+                          : 'border-gray-200'
+                      }`}
                     >
                       <option value="">{t('frontDesk.selectRatePlan')}</option>
-                      {plans.map((rp) => (
-                        <option key={rp.id} value={rp.id}>
-                          {rp.name} — {moneyString(rp.baseAmount)}
-                        </option>
-                      ))}
+                      {extra.roomTypeId ? (
+                        plans.map((rp) => (
+                          <option key={rp.id} value={rp.id}>
+                            {rp.name} — {moneyString(rp.baseAmount)}
+                          </option>
+                        ))
+                      ) : (
+                        <>
+                          {rtList.map((rt) => {
+                            const subPlans = plans.filter((p) => p.roomTypeId === rt.id);
+                            if (subPlans.length === 0) return null;
+                            return (
+                              <optgroup key={rt.id} label={rt.name}>
+                                {subPlans.map((rp) => (
+                                  <option key={rp.id} value={rp.id}>
+                                    {rp.name} — {moneyString(rp.baseAmount)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            );
+                          })}
+                          {plans.filter((p) => !p.roomTypeId).map((rp) => (
+                            <option key={rp.id} value={rp.id}>
+                              {rp.name} — {moneyString(rp.baseAmount)}
+                            </option>
+                          ))}
+                        </>
+                      )}
                     </select>
                   </div>
                   <div>
@@ -1636,18 +2129,84 @@ export default function FrontDesk() {
                     </label>
                     <select
                       value={extra.roomId}
-                      onChange={(e) => updateExtraRoom(extra.key, { roomId: e.target.value })}
-                      className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm"
+                      aria-label={t('frontDesk.assignRoom')}
+                      onChange={(e) => handleSelectExtraRoom(extra.key, e.target.value)}
+                      className={`w-full border rounded-lg px-3 py-2 text-sm ${
+                        walkInMutation.isError && !extra.roomId
+                          ? 'border-telivity-orange ring-1 ring-telivity-orange'
+                          : 'border-gray-200'
+                      }`}
                     >
                       <option value="">{t('frontDesk.selectRoom')}</option>
-                      {rooms.map((room) => (
-                        <option key={room.id} value={room.id}>
-                          {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
-                        </option>
-                      ))}
+                      {(() => {
+                        const rooms = availableRoomsForExtra(extra.key, extra.roomId);
+                        if (extra.roomTypeId) {
+                          const matching = rooms.filter((r) => r.roomTypeId === extra.roomTypeId);
+                          const other = rooms.filter((r) => r.roomTypeId !== extra.roomTypeId);
+                          return (
+                            <>
+                              {matching.length > 0 && (
+                                <optgroup label={roomTypeById.get(extra.roomTypeId) || t('frontDesk.roomType')}>
+                                  {matching.map((room) => (
+                                    <option key={room.id} value={room.id}>
+                                      {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {other.length > 0 && (
+                                <optgroup label={t('frontDesk.otherAvailableRooms')}>
+                                  {other.map((room) => (
+                                    <option key={room.id} value={room.id}>
+                                      {room.roomNumber ?? room.number} ({roomTypeById.get(room.roomTypeId ?? '') || t('common.other')}) — {formatLabel(room.status, t)}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </>
+                          );
+                        }
+                        return (
+                          <>
+                            {rtList.map((rt) => {
+                              const matching = rooms.filter((r) => r.roomTypeId === rt.id);
+                              if (matching.length === 0) return null;
+                              return (
+                                <optgroup key={rt.id} label={rt.name}>
+                                  {matching.map((room) => (
+                                    <option key={room.id} value={room.id}>
+                                      {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              );
+                            })}
+                            {rooms.filter((r) => !r.roomTypeId).length > 0 && (
+                              <optgroup label={t('common.other')}>
+                                {rooms
+                                  .filter((r) => !r.roomTypeId)
+                                  .map((room) => (
+                                    <option key={room.id} value={room.id}>
+                                      {room.roomNumber ?? room.number} — {formatLabel(room.status, t)}
+                                    </option>
+                                  ))}
+                              </optgroup>
+                            )}
+                          </>
+                        );
+                      })()}
                     </select>
                   </div>
                 </div>
+                <AdditionalGuestsSection
+                  guests={extra.additionalGuests}
+                  max={maxOccupancyFor(extra.roomTypeId)}
+                  overrideChecked={extra.overrideOccupancy}
+                  onOverrideChange={(checked) => updateExtraRoom(extra.key, { overrideOccupancy: checked })}
+                  onChange={(guests) => updateExtraRoom(extra.key, { additionalGuests: guests })}
+                  excludeGuestIds={wiSelectedGuestIds}
+                  t={t}
+                />
               </div>
             );
           })}
@@ -1661,8 +2220,9 @@ export default function FrontDesk() {
                   emptyWalkInExtraRoom({ roomTypeId: wiRoomTypeId, ratePlanId: wiRatePlanId }),
                 ])
               }
-              className="text-sm font-semibold text-telivity-teal hover:underline"
+              className="w-full flex items-center justify-center gap-1.5 border-2 border-dashed border-telivity-teal/40 text-telivity-teal rounded-xl py-2.5 text-sm font-semibold hover:bg-telivity-teal/5 hover:border-telivity-teal/60 transition-colors"
             >
+              <Plus size={16} />
               {t('frontDesk.addAnotherRoom')}
             </button>
           ) : (
@@ -1679,7 +2239,11 @@ export default function FrontDesk() {
               <input
                 type="date"
                 value={wiArrivalDate}
-                onChange={(e) => setWiArrivalDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setWiArrivalDate(val);
+                  validateRatesForStay(val, wiDepartureDate);
+                }}
                 className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm"
               />
             </div>
@@ -1691,7 +2255,11 @@ export default function FrontDesk() {
                 type="date"
                 value={wiDepartureDate}
                 min={wiArrivalDate}
-                onChange={(e) => setWiDepartureDate(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setWiDepartureDate(val);
+                  validateRatesForStay(wiArrivalDate, val);
+                }}
                 className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm"
               />
             </div>
@@ -1730,6 +2298,7 @@ export default function FrontDesk() {
       </Modal>
 
       <GuestDetailsModal
+        currencyCode={currencyCode}
         open={!!detailsModal}
         reservation={detailsModal}
         propertyId={propertyId}
@@ -1818,7 +2387,7 @@ export default function FrontDesk() {
             <div className="bg-telivity-light-grey rounded-lg p-4">
               <p className="text-xs text-telivity-mid-grey">{t('frontDesk.outstandingBalance')}</p>
               <p className="text-xl font-semibold text-telivity-navy">
-                ${Number(checkOutModal.balance ?? 0).toFixed(2)}
+                {formatMoney(checkOutModal.balance ?? 0, currencyCode)}
               </p>
             </div>
             <div className="flex gap-3 pt-2">
@@ -1846,6 +2415,15 @@ export default function FrontDesk() {
           </div>
         )}
       </Modal>
+
+      {/* Global Context Menu for Right-Click on Front Desk Rows */}
+      {contextMenuState.reservation && (
+        <ContextMenu
+          items={buildReservationMenuItems(contextMenuState.reservation)}
+          position={contextMenuState.position}
+          onClose={() => setContextMenuState({ position: null, reservation: null })}
+        />
+      )}
     </div>
   );
 }
@@ -1854,4 +2432,75 @@ function formatLabel(s: string, t: (key: string, options?: Record<string, unknow
   return t(`dashboard.roomStatuses.${s}`, {
     defaultValue: s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
   });
+}
+
+/** Pickers for extra occupants sharing one room (up to the room type's max occupancy). */
+function AdditionalGuestsSection({
+  guests,
+  max,
+  overrideChecked,
+  onOverrideChange,
+  onChange,
+  excludeGuestIds,
+  t,
+}: {
+  guests: Guest[];
+  max?: number;
+  overrideChecked: boolean;
+  onOverrideChange: (checked: boolean) => void;
+  onChange: (guests: Guest[]) => void;
+  excludeGuestIds?: string[];
+  t: (key: string, options?: Record<string, unknown>) => string;
+}) {
+  const currentCount = 1 + guests.length;
+  const overCapacity = max != null && currentCount > max;
+  return (
+    <div className="space-y-2 pt-2 mt-1 pl-3 border-l-2 border-gray-200">
+      <div className="flex items-center justify-between">
+        <label className="block text-[11px] font-medium text-telivity-mid-grey uppercase tracking-wide">
+          {t('frontDesk.accompanyingGuests')}
+        </label>
+        {max != null && (
+          <span className="text-[11px] text-telivity-mid-grey">
+            {currentCount}/{max}
+          </span>
+        )}
+      </div>
+      {guests.map((guest, i) => (
+        <FindGuest
+          key={guest.id}
+          selectedGuest={guest}
+          excludeGuestIds={excludeGuestIds}
+          onSelectGuest={(next) =>
+            // Clearing a picker (next === null) drops it from the list — no separate remove button.
+            onChange(
+              next
+                ? guests.map((g, idx) => (idx === i ? next : g))
+                : guests.filter((_, idx) => idx !== i),
+            )
+          }
+        />
+      ))}
+      <FindGuest
+        key="add-slot"
+        selectedGuest={null}
+        placeholder={t('frontDesk.addAccompanyingGuest')}
+        excludeGuestIds={excludeGuestIds}
+        onSelectGuest={(guest) => {
+          if (guest) onChange([...guests, guest]);
+        }}
+      />
+      {overCapacity && (
+        <label className="flex items-start gap-2 text-xs text-telivity-orange bg-telivity-orange/5 border border-telivity-orange/20 rounded-lg px-3 py-2">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={overrideChecked}
+            onChange={(e) => onOverrideChange(e.target.checked)}
+          />
+          <span>{t('frontDesk.overrideMaxOccupancy', { count: max })}</span>
+        </label>
+      )}
+    </div>
+  );
 }

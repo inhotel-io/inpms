@@ -1,0 +1,19 @@
+{
+  "name": "@inhotel-io/harden-cli",
+  "x-inpms-modification-notice": "Modified by inHotel Sàrl for inPMS; see NOTICE.",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "haip-harden": "./harden.mjs"
+  },
+  "scripts": {
+    "harden": "node harden.mjs",
+    "harden:local": "node harden.mjs local",
+    "harden:live": "node harden.mjs live"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

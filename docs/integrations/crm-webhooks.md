@@ -1,6 +1,7 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # CRM & marketing via Connect webhooks
 
-Wire guest lifecycle events into Mailchimp, HubSpot, Brevo, ActiveCampaign, Zendesk, Cendyn, Keap, or any CRM that accepts HTTP — **without** a HAIP-hosted OAuth connector.
+Wire guest lifecycle events into Mailchimp, HubSpot, Brevo, ActiveCampaign, Zendesk, Cendyn, Keap, or any CRM that accepts HTTP — **without** an inPMS-hosted OAuth connector.
 
 This recipe uses existing surfaces only:
 
@@ -38,9 +39,9 @@ POST /api/v1/connect/subscriptions
 ```
 
 3. In your middleware (or n8n/Make), verify `X-HAIP-Signature`, then `GET` the entity by id via the staff/Connect API.
-4. Upsert the contact in the CRM using **that vendor’s** documented API (keys live only in your middleware — never in HAIP).
+4. Upsert the contact in the CRM using **that vendor’s** documented API (keys live only in your middleware — never in inPMS).
 
-## What HAIP does not do
+## What inPMS does not do
 
 - No embedded Mailchimp/HubSpot/… OAuth apps in this recipe wave
 - No inventing vendor CRM field maps — map fields in your middleware against vendor docs

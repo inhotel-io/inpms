@@ -1,12 +1,13 @@
-# Channex PMS certification (HAIP)
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
+# Channex PMS certification (inPMS)
 
-HAIP ships a real Channex `ChannelAdapter` (`adapterType: channex`). This document is the runbook for connecting **Channex staging** to a HAIP / haip-cloud staging environment and collecting evidence for the [official certification tests](https://docs.channex.io/api-v.1-documentation/pms-certification-tests).
+inPMS ships a real Channex `ChannelAdapter` (`adapterType: channex`). This document is the runbook for connecting **Channex staging** to an inPMS / haip-cloud staging environment and collecting evidence for the [official certification tests](https://docs.channex.io/api-v.1-documentation/pms-certification-tests).
 
-> Certification is a **product UI → integration path** review. Do not use Postman or standalone scripts to generate task IDs for the form. Channex will re-run actions from the HAIP UI on a live screenshare.
+> Certification is a **product UI → integration path** review. Do not use Postman or standalone scripts to generate task IDs for the form. Channex will re-run actions from the inPMS UI on a live screenshare.
 
 ## Pre-flight (must be true before Stage 2)
 
-| Requirement | HAIP path |
+| Requirement | inPMS path |
 |-------------|-----------|
 | ARI changes fire on PMS actions | `AriService` listens to `reservation.*` and `rate_plan.updated` / `rate_restriction.*` |
 | Batched ARI (not per-day spam) | Channex mappers collapse consecutive identical days into `date_from` / `date_to` |
@@ -19,7 +20,7 @@ HAIP ships a real Channex `ChannelAdapter` (`adapterType: channex`). This docume
 ## Staging topology
 
 ```
-HAIP / haip-cloud staging API
+inPMS / haip-cloud staging API
   baseUrl: https://staging.channex.io/api/v1
   connection.config:
     apiKey, propertyId (Channex UUID), baseUrl, inboundAuth.secret
@@ -34,7 +35,7 @@ Production default (do **not** use for certification): `https://api.channex.io/a
 
 1. Open **Channels → Add Connection → Channex**.
 2. Set Channex property UUID, user API key, base URL `https://staging.channex.io/api/v1`, webhook secret.
-3. Map HAIP room types → Channex `room_type_id`, rate plans → `rate_plan_id`.
+3. Map inPMS room types → Channex `room_type_id`, rate plans → `rate_plan_id`.
 4. Activate connection → **Test Connection**.
 5. Register the webhook in Channex staging (property or global) with `event_mask=booking` and the secret header.
 
@@ -71,23 +72,23 @@ POST /api/v1/channels/connections/{id}/test?propertyId={haip-property-uuid}
 
 ## Channex staging property setup (cert mapping)
 
-Name the property `Test Property - HAIP` (USD). Create:
+Name the property `Test Property - inPMS` (USD). Create:
 
 - Twin Room (occ 2) + Double Room (occ 2)
 - Per room: Best Available Rate (100) + Bed & Breakfast (120)
 
-Fetch UUIDs via Channex Property / Room Type / Rate Plan APIs and store them in HAIP mappings.
+Fetch UUIDs via Channex Property / Room Type / Rate Plan APIs and store them in inPMS mappings.
 
-## Stage 2 scenarios → HAIP actions
+## Stage 2 scenarios → inPMS actions
 
-| # | Cert scenario | Trigger in HAIP (not scripts) | Evidence |
+| # | Cert scenario | Trigger in inPMS (not scripts) | Evidence |
 |---|----------------|-------------------------------|----------|
 | 1 | Full sync (500 days, 2 calls) | Channels → **Push Full ARI (500d)** or `POST …/push/full` with 500-day window | `taskIds` in sync log (availability + rates) |
 | 2–8 | Rate / restriction deltas | Rate Plans UI: change price / min LOS / stop-sell / CTA/CTD for mapped dates | Sync log `taskIds` from automatic `pushRates` |
-| 9–10 | Availability deltas | Create/modify/cancel a reservation in HAIP for those nights | Sync log from `reservation.*` → `pushAvailability` |
-| 11 | Booking receive + ACK | Create/modify/cancel via Channex Booking CRS (or Booking.com test channel); webhook → HAIP reservation | Reservation in HAIP + revision left the feed after ACK |
+| 9–10 | Availability deltas | Create/modify/cancel a reservation in inPMS for those nights | Sync log from `reservation.*` → `pushAvailability` |
+| 11 | Booking receive + ACK | Create/modify/cancel via Channex Booking CRS (or Booking.com test channel); webhook → inPMS reservation | Reservation in inPMS + revision left the feed after ACK |
 | 12 | Rate limits | Confirm pacing / queue notes in Extra Notes (client limiter + batching) | Code path in `ChannexAdapter` |
-| 13 | Delta-only (no timer full sync) | Agree — HAIP only full-syncs on explicit UI/API action | Document in form |
+| 13 | Delta-only (no timer full sync) | Agree — inPMS only full-syncs on explicit UI/API action | Document in form |
 | 14 | Extra Notes | See answers below | Form |
 
 ### Extra Notes (draft answers)
@@ -95,7 +96,7 @@ Fetch UUIDs via Channex Property / Room Type / Rate Plan APIs and store them in 
 - **Min stay:** `min_stay_arrival` only (not `min_stay_through`).
 - **Restrictions supported:** stop sell, CTA, CTD, min LOS, max LOS.
 - **Multiple room types / rate plans:** yes.
-- **Card data with bookings:** no (PCI via Stripe when charging in HAIP).
+- **Card data with bookings:** no (PCI via Stripe when charging in inPMS).
 - **PCI:** card data not stored; Stripe tokenization for payments.
 
 ## Webhook registration (Channex staging)
@@ -119,7 +120,7 @@ Content-Type: application/json
 }
 ```
 
-With `send_data: false`, HAIP still pulls `booking_revisions/feed` on notification.
+With `send_data: false`, inPMS still pulls `booking_revisions/feed` on notification.
 
 Unauthorized requests (wrong/missing secret) must return **401**.
 
@@ -135,10 +136,10 @@ GET /api/v1/channels/sync-logs/{connectionId}?propertyId={uuid}&limit=20
 
 ## Stage 4 screenshare checklist
 
-1. Open haip-cloud (or HAIP dashboard) Channels — show active Channex staging connection.
+1. Open haip-cloud (or inPMS dashboard) Channels — show active Channex staging connection.
 2. Change a BAR price in Rate Plans → show Channex calendar update + task id in sync logs.
 3. Create a walk-in reservation → availability drops in Channex.
-4. Create a booking in Channex Booking CRS → reservation appears in HAIP and feed ACKs.
+4. Create a booking in Channex Booking CRS → reservation appears in inPMS and feed ACKs.
 5. Optionally open `channex.adapter.ts` / `ari.service.ts` event handlers if asked.
 
 ## Related

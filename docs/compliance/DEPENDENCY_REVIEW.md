@@ -13,7 +13,7 @@ The report records each installed package's name, version, and declared npm
 license metadata. It does not infer a license when package metadata is absent.
 Those entries require maintainer review before redistribution.
 
-The current audit found 2,653 installed package records, with two records for the
+The current audit found 2,622 installed package records, with two records for the
 `pause@0.0.1` package lacking a declared license field. This may represent the
 same package through multiple pnpm resolution paths; verify the package source and
 license before the first release.

@@ -11,7 +11,7 @@ confirmed KB + these locked MVP defaults.
 registry `planned` rows for partner/cert / new-module work).
 
 **Trigger:** These areas were previously marked “thin / partner-gated.” Six
-parallel research passes + a inPMS code-anchor map produced the cut below.
+parallel research passes + an inPMS code-anchor map produced the cut below.
 
 **Related ship vehicle:** merge stack [#202](https://github.com/telivityai/haip/pull/202)
 carried discrepancy *compute*, lost & found, service requests, SMS,
