@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # inPMS operator harden pack
 
 Playbooks and a small CLI so operators can harden a **self-hosted inPMS**

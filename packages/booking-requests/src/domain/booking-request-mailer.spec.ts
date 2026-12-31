@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {

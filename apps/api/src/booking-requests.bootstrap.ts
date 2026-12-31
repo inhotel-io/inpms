@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import type { DynamicModule, Type } from '@nestjs/common';
 
 let cachedModules: Array<Type | DynamicModule> | null | undefined;

@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { Test } from '@nestjs/testing';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { payments, reservations } from '@inhotel-io/database';

@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Rewrite: Issues #97–#101 (orchestration)
 
 **Scope:** inPMS’s **12 specialist agents** + **Revenue Manager (RManager)** + **OTAIP** (Connect / lodging agents).  

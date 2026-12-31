@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { Inject, Injectable } from '@nestjs/common';
 import { ilike, or, eq, sql, asc } from 'drizzle-orm';
 import { DRIZZLE } from '../../database/database.module';

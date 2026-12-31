@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * A reservation created by another system (a PMS client, a channel) carries the
  * caller's id in the booking's `externalConfirmation`, and the

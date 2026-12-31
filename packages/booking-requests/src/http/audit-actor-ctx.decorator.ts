@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { createParamDecorator, type ExecutionContext } from '@nestjs/common';
 import type { AuditActor } from '@inhotel-io/shared';
 

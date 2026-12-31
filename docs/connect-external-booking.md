@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Connect API — external booking platforms
 
 inPMS’s Connect module lets external platforms (AI assistants, aggregators, partner apps) search and book inventory with a **scoped API key**. This document covers the booking surface only. Pricing and commercial terms for any particular distribution product are out of scope here.

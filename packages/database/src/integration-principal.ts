@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * Link a service-account JWT subject (Keycloak or any OIDC provider) to a local
  * HAIP user + role grants.

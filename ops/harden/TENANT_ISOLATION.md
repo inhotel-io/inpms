@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Tenant isolation gate (self-hosted inPMS)
 
 Run before enabling real hotel tenants. Uses two Keycloak users / properties.

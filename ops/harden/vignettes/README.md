@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Desk ops vignettes
 
 Guest situation → staff role uses inPMS → delight or learn what blocked it.

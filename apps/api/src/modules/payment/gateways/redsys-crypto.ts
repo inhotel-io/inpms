@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { createCipheriv, createHmac, timingSafeEqual } from 'crypto';
 import { Decimal } from 'decimal.js';
 import { assertLedgerCurrencySupported } from '@inhotel-io/booking-requests';

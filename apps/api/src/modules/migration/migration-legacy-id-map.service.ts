@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { Injectable, Inject } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import { migrationLegacyIdMap } from '@inhotel-io/database';

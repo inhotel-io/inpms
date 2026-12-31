@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import type { CanActivate } from '@nestjs/common';
 import type {
   BookingFormQuestion,

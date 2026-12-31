@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Production go-live checklist
 
 Use this before exposing inPMS to real guests or chargeable traffic.

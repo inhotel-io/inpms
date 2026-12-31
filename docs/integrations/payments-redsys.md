@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Redsys payment adapter
 
 inPMS card flows (`POST /api/v1/payments/authorize`, capture, void, refund) use a pluggable **PaymentGateway**. This recipe covers **Redsys** (Spanish bank TPV Virtual) for direct-booking deposits and front-desk folio pre-auth.

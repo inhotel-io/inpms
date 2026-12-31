@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Full-surface smoke (self-hosted inPMS)
 
 Run this on every candidate production (or staging twin) deploy before putting

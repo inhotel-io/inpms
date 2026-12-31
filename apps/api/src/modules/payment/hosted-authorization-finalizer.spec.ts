@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { describe, expect, it } from 'vitest';
 import { auditLogs, depositLedgerEntries, folios, payments, reservations } from '@inhotel-io/database';
 import { finalizeHostedAuthorization } from './hosted-authorization-finalizer';

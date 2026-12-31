@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { describe, expect, it } from 'vitest';
 import { isBookingRequestsEnabled } from '@inhotel-io/shared';
 import { paymentHasBookingRequestId } from './booking-request-stripe-handler.interface';

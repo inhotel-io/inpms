@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { Test, type TestingModule } from '@nestjs/testing';

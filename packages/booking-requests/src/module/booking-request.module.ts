@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { DynamicModule, Module, type Provider, type Type } from '@nestjs/common';
 import { BOOKING_REQUEST_STRIPE_HANDLER } from '@inhotel-io/shared';
 import { BookingRequestController } from '../http/booking-request.controller.js';

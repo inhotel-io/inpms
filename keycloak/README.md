@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Keycloak realm (`haip`)
 
 Local docker-compose imports [`haip-realm.json`](haip-realm.json) on first boot.

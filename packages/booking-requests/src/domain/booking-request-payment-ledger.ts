@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { Decimal } from 'decimal.js';
 import { remainingCapturedAmount } from '@inhotel-io/shared';
 

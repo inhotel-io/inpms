@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Planned integrations backlog (collaborator build plan)
 
 **Audience:** engineers helping ship the remaining catalog rows.

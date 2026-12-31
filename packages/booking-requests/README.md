@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # @inhotel-io/booking-requests
 
 Optional request-first direct booking for inPMS (STR / coliving workflows).

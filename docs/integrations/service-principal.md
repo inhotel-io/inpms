@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Service principal (Keycloak JWT for staff REST)
 
 Server-to-server integrations that need **staff REST** routes (`/api/v1/reservations`, `/api/v1/rooms`, …) authenticate with a **Keycloak service account** JWT, not a dashboard login.

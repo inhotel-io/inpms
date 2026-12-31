@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * Combined Drizzle symbols for the booking-requests module.
  *

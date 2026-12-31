@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { WEBHOOK_EVENTS } from '@inhotel-io/shared';

@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * Injection token for the shared Drizzle database client. Declared here (not
  * in apps/api) so packages that own their own Nest slice — e.g.

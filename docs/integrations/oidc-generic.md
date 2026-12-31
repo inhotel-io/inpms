@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Generic OIDC login (Zitadel, Authentik, Authelia, Entra ID, …)
 
 inPMS validates staff JWTs from **Keycloak by default**. Setting `OIDC_ISSUER` switches the API to any

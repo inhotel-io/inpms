@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { IsIn, IsObject } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { MIGRATION_SOURCE_PMS } from '@inhotel-io/shared';

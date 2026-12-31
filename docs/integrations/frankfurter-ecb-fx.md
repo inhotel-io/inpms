@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Frankfurter / ECB FX (recipe)
 
 Use **[Frankfurter](https://www.frankfurter.app/)** (ECB reference rates) in your own reporting or middleware. inPMS does **not** embed a Frankfurter Nest client — amounts in the PMS stay in the property’s configured currency.

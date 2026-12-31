@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * Real-PostgreSQL concurrency proof for `withAcceptedPricingLock` across the
  * core services (Ancillary/Folio/Reservation/NightAudit/...) AND

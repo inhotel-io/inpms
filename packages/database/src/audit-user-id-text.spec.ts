@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * audit_logs.user_id holds the token subject of whoever acted. A generic OIDC
  * subject (Zitadel: numeric string) is not a UUID, so the column is text

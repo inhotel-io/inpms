@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Worldline Online Payments
 
 inPMS card flows (`POST /api/v1/payments/authorize`, capture, void, refund) use a pluggable **PaymentGateway**. Set `PAYMENT_GATEWAY=worldline` to take a card hold on the inPMS page. The card field is an iframe from Worldline. inPMS receives a hosted tokenization id, then creates a `PRE_AUTHORIZATION`. Card numbers are not sent to inPMS.

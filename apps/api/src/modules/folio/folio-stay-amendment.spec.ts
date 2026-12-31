@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import type { AcceptedPricingSnapshot } from '@inhotel-io/database';
 import { ConflictException } from '@nestjs/common';
 import Decimal from 'decimal.js';

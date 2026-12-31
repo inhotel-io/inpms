@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # CRM & marketing via Connect webhooks
 
 Wire guest lifecycle events into Mailchimp, HubSpot, Brevo, ActiveCampaign, Zendesk, Cendyn, Keap, or any CRM that accepts HTTP — **without** an inPMS-hosted OAuth connector.

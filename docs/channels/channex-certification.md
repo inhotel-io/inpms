@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # Channex PMS certification (inPMS)
 
 inPMS ships a real Channex `ChannelAdapter` (`adapterType: channex`). This document is the runbook for connecting **Channex staging** to an inPMS / haip-cloud staging environment and collecting evidence for the [official certification tests](https://docs.channex.io/api-v.1-documentation/pms-certification-tests).

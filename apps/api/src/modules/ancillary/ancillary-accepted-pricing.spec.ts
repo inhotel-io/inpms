@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { describe, expect, it, vi } from 'vitest';
 import { reservations } from '@inhotel-io/database';
 import { AncillaryService } from './ancillary.service';

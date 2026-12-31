@@ -1,3 +1,4 @@
+<!-- Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance. -->
 # inPMS agent orchestration
 
 inPMS hosts orchestration for its own agents. There is no generic pipeline engine.

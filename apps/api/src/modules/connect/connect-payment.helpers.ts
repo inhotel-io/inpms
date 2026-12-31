@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { createHash } from 'node:crypto';
 import Decimal from 'decimal.js';
 import type { ConnectPaymentMode, DepositPolicy } from '@inhotel-io/database';

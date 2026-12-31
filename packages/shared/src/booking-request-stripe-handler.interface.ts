@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import type Stripe from 'stripe';
 
 /** Injection token for optional booking-request Stripe webhook handling. */

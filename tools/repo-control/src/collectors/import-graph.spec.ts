@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

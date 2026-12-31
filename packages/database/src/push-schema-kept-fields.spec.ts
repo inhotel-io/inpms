@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * Schema de-pollution guardrail for the `@inhotel-io/booking-requests`
  * package split (see its README "Package boundary" section).

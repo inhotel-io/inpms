@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { Injectable, Inject, BadRequestException } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import { bookings, reservations } from '@inhotel-io/database';

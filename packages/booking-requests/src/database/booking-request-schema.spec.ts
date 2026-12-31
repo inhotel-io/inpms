@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * Ported from PR #347's packages/database/src/booking-request-schema.spec.ts
  * (https://github.com/TelivityAI/haip/pull/347), adapted for the standalone

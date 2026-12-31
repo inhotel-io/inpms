@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import { and, eq } from 'drizzle-orm';
 import { reservations } from '@inhotel-io/database';
 

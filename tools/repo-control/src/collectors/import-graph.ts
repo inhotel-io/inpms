@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GraphifyInfo } from '../lib/types.js';

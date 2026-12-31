@@ -24,7 +24,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node --test scripts/audit-inpms-compliance.test.mjs
-      - run: node scripts/ensure-modification-notices.mjs --check --base "origin/${{ github.base_ref || 'main' }}"
+      # Upstream is the base because that lists the files inHotel changed. Against our own main,
+      # a sync with upstream would count every upstream change as ours.
+      - run: git fetch --no-tags https://github.com/TelivityAI/haip.git main:refs/remotes/upstream/main
+      - run: node scripts/ensure-modification-notices.mjs --check --base upstream/main
       - run: pnpm audit:compliance:json
       - uses: actions/upload-artifact@v4
         if: always()

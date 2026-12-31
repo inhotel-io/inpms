@@ -1,3 +1,4 @@
+// Modified by inHotel Sàrl for inPMS; see NOTICE for upstream provenance.
 /**
  * Permission catalog — re-exports the shared source of truth and keeps Nest
  * `@Roles()` allow-list helpers that only the API uses.
